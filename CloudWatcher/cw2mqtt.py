@@ -45,7 +45,7 @@ def trim_list(mylist: list):
             newlist.append(x)
     return newlist
 
-def mqtt_on_connect(client, userdata, flags, rc):
+def mqtt_on_connect(client, userdata, flags, rc, properties):
     mqtt_connected = True
     if debug>0:
         print("MQTT Connected with code "+str(rc))
@@ -124,7 +124,7 @@ if __name__ == "__main__":
     if broker!="":
         import paho.mqtt.client as mqtt
         mqtt_connected = False
-        mqttc = mqtt.Client() #create new instance
+        mqttc = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,"cw2mqtt") #create new instance
         mqttc.on_connect = mqtt_on_connect
 
         try:
