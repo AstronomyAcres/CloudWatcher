@@ -7,65 +7,73 @@ __version__ = "0.9"
 __author__ = "Michael J. Kidd"
 
 from dataclasses import dataclass
-import math, serial, time
 from typing import Dict, Optional
+import math
+import time
+import serial
 
 
 @dataclass
 class CWAnalogCache:
+    """Analog values cache"""
     zener_voltage: float
     ldr_voltage: float
     rain_sensor_temp: float
     last_refresh: int
 
 @dataclass
-class CWConstants:
-    AbsZero: float
-    AmbPullUpResistance: float
-    AmbResAt25: float
-    AmbBeta: float
-    LDRMaxResistance: float
-    LDRPullUpResistance: float
-    RainBeta: float
-    RainPullUpResistance: float
-    RainResAt25: float
-    SQReference: float
+class CWConstants: # pylint: disable=too-many-instance-attributes
+    """Contants used throughout CloudWatcher calculations"""
+    abs_zero: float
+    amb_pull_up_resistance: float
+    amb_res_at_25: float
+    amb_beta: float
+    ldr_max_resistance: float
+    ldr_pull_up_resistance: float
+    rain_beta: float
+    rain_pull_up_resistance: float
+    rain_res_at_25: float
+    sky_quality_refernce: float
 
 @dataclass
-class Auto_Shutdown:
+class AutoShutdown:
+    """Config parameters for auto-shutdown"""
     delay: int
     switch: int
     heat: int
 
 @dataclass
 class SkyTemperatureModel:
-    K1: float
-    K2: float
-    K3: float
-    K4: float
-    K5: float
-    K6: float
-    K7: float
+    """Parameters used in the Adjusted Sky Temperature Calculation"""
+    k_1: float
+    k_2: float
+    k_3: float
+    k_4: float
+    k_5: float
+    k_6: float
+    k_7: float
 
 default_sky_temperature_model = SkyTemperatureModel(100,0,0,0,0,0,0)
 
 class CloudWatcherException(Exception):
-    pass
+    """Exception class"""
 
-class CloudWatcher:
+class CloudWatcher: # pylint: disable=too-many-public-methods
+    """Main CloudWatcher class"""
     ambient_temp: float
     analog_cache: CWAnalogCache
-    auto_shutdown: Auto_Shutdown
+    AutoShutdown: AutoShutdown
     constants: CWConstants
     errors: int
-    HASL: float
+    hasl: float
     serial: serial.Serial
     has8: bool
 
-    def __init__(self, port: str, HASL: float):
+    def __init__(self, port: str, hasl: float):
+        """Initialize"""
         self.errors = 0
         self.has8 = False
-        self.HASL = HASL
+        self.hasl = hasl
         self.ambient_temp = -999
         self.serial = serial.Serial(
             port = port,
@@ -75,17 +83,17 @@ class CloudWatcher:
             xonxoff = False,
             timeout = 2,
         )
-        self.constants = CWConstants( 
-            AbsZero = 273.15,
-            AmbPullUpResistance = 9.9,
-            AmbResAt25 = 10.0,
-            AmbBeta = 3811.0,
-            LDRMaxResistance = 0,
-            LDRPullUpResistance = 56,
-            RainBeta = 3450.0,
-            RainPullUpResistance = 1.0,
-            RainResAt25 = 1.0,
-            SQReference = 22,
+        self.constants = CWConstants(
+            abs_zero = 273.15,
+            amb_pull_up_resistance = 9.9,
+            amb_res_at_25 = 10.0,
+            amb_beta = 3811.0,
+            ldr_max_resistance = 0,
+            ldr_pull_up_resistance = 56,
+            rain_beta = 3450.0,
+            rain_pull_up_resistance = 1.0,
+            rain_res_at_25 = 1.0,
+            sky_quality_refernce = 22,
         )
         self.analog_cache = CWAnalogCache(
             zener_voltage = 3.0,
@@ -93,24 +101,31 @@ class CloudWatcher:
             rain_sensor_temp = 0,
             last_refresh = 0,
         )
-        self.auto_shutdown = Auto_Shutdown( 
+        self.auto_shutdown = AutoShutdown(
             delay = 0,
             switch = 0,
             heat = 0.
         )
 
 
-    def open(self) -> None:
+    def open(self):
+        """Open the serial port"""
         try:
             self.serial.open()
-        except Exception:
-            raise CloudWatcherException("Fatal: cannot open port")
+        except Exception as exc:
+            raise CloudWatcherException("Fatal: cannot open port") from exc
         self.errors = 0
 
-    def close(self) -> None:
+    def close(self):
+        """Close the serial port"""
         self.serial.close()
 
     def read_block(self) -> list:
+        """
+        Read block of 15 characters, waiting up to 5 seconds for handshake block
+        ( handshake begins with \x21\x11 ) which marks the end of the transmission
+        from the CloudWatcher
+        """
         result = {}
         max_wait = 5
         start = time.time()
@@ -120,22 +135,22 @@ class CloudWatcher:
                 block = self.serial.read(min([self.serial.in_waiting,15]))
                 if block[0:2] == b"\x21\x11":
                     if self.serial.in_waiting > 0:
-                        junk = self.serial.read(self.serial.in_waiting)
+                        self.serial.flushInput()
                     clean = True
                     break
-                elif block[0] == 33:
+                if block[0] == 33:
                     try:
                         res = self.process_block(block)
-                    except:
+                    except Exception:
                         pass
-                    else:                        
+                    else:
                         try:
                             result.update(res)
-                        except:
+                        except Exception:
                             try:
                                 for i in res:
                                     result.update(i)
-                            except:
+                            except Exception:
                                 pass
             time.sleep(0.05)
 
@@ -143,356 +158,424 @@ class CloudWatcher:
             self.errors += 1
         else:
             self.errors = 0
-            return result
+
+        return result
 
     def process_block(self, block: bytes) -> Dict[ str, float ]:
+        """Process the block of 15 characters"""
         assert block[0] == 33
         ret = str(block[1:3],'ascii').strip()
         func = f"process_{ret}"
         try:
             method = getattr(self,func)
-        except:
+        except Exception:
             ret = str(block[1:2],'ascii').strip()
             func = f"process_{ret}"
             try:
                 method = getattr(self,func)
-            except:
+            except Exception:
                 return { f"unknown_{ret}": f"{block}"}
 
         return method(block)
 
-    def process_ntc(self, x: int,pullUp: float,at25: float,beta: float) -> float:
-        x = min([max([x,1]),1022])
-        r = pullUp / ( ( 1023 / x ) - 1 )
-        r = math.log( r / at25 )
-        return round(1 / ( ( r / beta ) + ( 1 / ( self.constants.AbsZero + 25 ) ) ) - self.constants.AbsZero, 1)
+    def process_ntc(self, raw: int,pull_up: float,at25: float,beta: float) -> float:
+        """Process NTC Temperature sensor data"""
+        raw = min([max([raw,1]),1022])
+        res = pull_up / ( ( 1023 / raw ) - 1 )
+        res = math.log( res / at25 )
+        return round(1 / ( ( res / beta ) + ( 1 / ( self.constants.abs_zero + 25 ) ) )
+                     - self.constants.abs_zero, 1)
 
     def process_1(self, packet: bytes):
-        # Sky IR Tempreature
-        x = int(str(packet[2:], "ascii").strip())
-        return { 'skyir': { 'name': 'Sky IR Temp', 'raw': x, 'value': round(x/100,2), 'unit': 'degC' } }
+        """Sky IR Tempreature"""
+        raw = int(str(packet[2:], "ascii").strip())
+        return { 'skyir': { 'name': 'Sky IR Temp', 'raw': raw, 'value': round(raw/100,2),
+                           'unit': 'degC' } }
 
     def process_2(self, packet: bytes):
-        # IR Ambient Temperature
-        x = int(str(packet[2:], "ascii").strip())
-        return { 'ambir': { 'raw': x, 'name': 'Ambient IR Temp', 'value': round(x/100,2), 'unit': 'degC' } }
+        """IR Ambient Temperature"""
+        raw = int(str(packet[2:], "ascii").strip())
+        return { 'ambir': { 'raw': raw, 'name': 'Ambient IR Temp', 'value': round(raw/100,2),
+                           'unit': 'degC' } }
 
     def process_3(self, packet: bytes):
-        # NTC Ambient Temperature
-        x = int(str(packet[2:], "ascii").strip())
-        y = self.process_ntc(
-                x, 
-                self.constants.AmbPullUpResistance, 
-                self.constants.AmbResAt25, 
-                self.constants.AmbBeta )
-        if y < -40:
-            return
-
-        return { 'temp': { 'name': 'NTC Ambient Temp', 'raw': x, 
-            'value': y, 'unit': 'degC' } }
+        """NTC Ambient Temperature"""
+        raw = int(str(packet[2:], "ascii").strip())
+        val = self.process_ntc(
+                raw,
+                self.constants.amb_pull_up_resistance,
+                self.constants.amb_res_at_25,
+                self.constants.amb_beta )
+        if val >= -40:
+            return { 'ntc_temp': { 'name': 'NTC Ambient Temp', 'raw': raw,
+                'value': val, 'unit': 'degC' } }
 
     def process_4(self, packet: bytes):
-        # LDR Ambient Light
-        ## When the NEW light sensor is present (output !8), the old output is synthesized but should be ignored
-        if not has8:
-            x = int(str(packet[2:], "ascii").strip())
-            y = min([max([x,1]),1022])
-            return { 'light': { 'raw': x, 'value': round(self.constants.LDRPullUpResistance / ( ( 1023 / y ) - 1 ),1), 'unit': 'kOhm' } }
-        return
+        """
+        LDR Ambient Light
+        When the NEW light sensor is present (output !8), the old output is synthesized
+        but should be ignored
+        """
+        if not self.has8:
+            raw = int(str(packet[2:], "ascii").strip())
+            raw = min([max([raw,1]),1022])
+            return { 'light': { 'raw': raw, 'name': 'Ambient Light', 'value': round(self.constants.ldr_pull_up_resistance
+                                                / ( ( 1023 / raw ) - 1 ),1), 'unit': 'kOhm' } }
 
     def process_5(self, packet: bytes):
-        # NTC Temperature of Rain Sensor
-        x = int(str(packet[2:], "ascii").strip())
-        return { 'temp': { 'raw': x, 'name': 'Rain Sensor NTC Temperature', 'value': 
+        """NTC Temperature of Rain Sensor"""
+        raw = int(str(packet[2:], "ascii").strip())
+        return { 'rain_temp': { 'raw': raw, 'name': 'Rain Sensor NTC Temperature', 'value':
             self.process_ntc(
-                x,
-                self.constants.RainPullUpResistance,
-                self.constants.RainResAt25, 
-                self.constants.RainBeta ), 'unit': 'degC'} }
+                raw,
+                self.constants.rain_pull_up_resistance,
+                self.constants.rain_res_at_25,
+                self.constants.rain_beta ), 'unit': 'degC'} }
 
     def process_6(self, packet: bytes):
-        # Zener Voltage reference
-        x = int(str(packet[2:], "ascii").strip())
-        return { 'zvolt': { 'raw': x, 'name': 'Zener Voltage', 'value': round(1023 * self.analog_cache.zener_voltage / x,3), 'unit': 'V' } }
+        """Zener Voltage reference"""
+        raw = int(str(packet[2:], "ascii").strip())
+        return { 'zvolt': { 'raw': raw, 'name': 'Zener Voltage', 'value': round(1023
+                                    * self.analog_cache.zener_voltage / raw,3), 'unit': 'V' } }
 
     def process_8(self, packet: bytes, temp: float = -999):
-        # NEW Light Sensor 
+        """
+        NEW Light Sensor
+        When the NEW light sensor is present, the old output is synthesized
+        but should be ignored
+        """
+
         self.has8 = True
-        ## When the NEW light sensor is present, the old output is synthesized but should be ignored
-        x = int(str(packet[2:], "ascii").strip())
-        mpsas = self.constants.SQReference - ( 2.5 * math.log( 250000/x, 10 ))
+        raw = int(str(packet[2:], "ascii").strip())
+        mpsas = self.constants.sky_quality_refernce - ( 2.5 * math.log( 250000 / raw, 10 ))
+        if temp == -999:
+            temp = self.ambient_temp
+
         if temp > -999:
             mpsas = ( mpsas - 0.042 ) + ( 0.00212 * temp )
-        return { 'mpsas': { 'raw': x, 'name': 'SQM', 'value': round(mpsas,1), 'unit': 'mpsas' } }
+        return { 'mpsas': { 'raw': raw, 'name': 'SQM', 'value': round(mpsas,1), 'unit': 'mpsas' } }
 
     def process_h(self, packet: bytes):
-        # Humidity
-        x = int(str(packet[2:], "ascii").strip())
-        if x == 100:
+        """Humidity"""
+        raw = int(str(packet[2:], "ascii").strip())
+        if raw == 100:
             # sensor error
             return
-        y = min([ max([ 0, x ]), 100 ])
-        return { 'hum': { 'raw': x, 'name': 'Humidity', 'value': round( y * 125 / 100 - 6, 1 ), 'unit': '%' } }
+        raw = min([ max([ 0, raw ]), 100 ])
+        return { 'hum': { 'raw': raw, 'name': 'Humidity', 'value': round( raw * 125 / 100 - 6, 1 ),
+                         'unit': '%' } }
 
     def process_hh(self, packet: bytes):
-        # High Res Humidity
-        x = int(str(packet[3:], "ascii").strip())
-        return { 'hum': { 'raw': x, 'name': 'Humidity', 'value': round( x * 125 / 65536 - 6, 1 ), 'unit': '%' } }
+        """High Res Humidity"""
+        raw = int(str(packet[3:], "ascii").strip())
+        return { 'hum': { 'raw': raw, 'name': 'Humidity',
+                         'value': round( raw * 125 / 65536 - 6, 1 ), 'unit': '%' } }
 
     def process_K(self, packet: bytes):
-        # Serial Number
-        return { 'serial': { 'name': 'Serial Number', 'value': str(packet[2:14], "ascii").strip() } }
+        """Serial Number"""
+        return { 'serial': { 'name': 'Serial Number',
+                            'value': str(packet[2:14], "ascii").strip() } }
 
     def process_M(self, packet: bytes):
-        x = packet[2:]
-        self.analog_cache.zener_voltage     = ( 256 * x[0] + x[1] ) / 100
-        self.constants.LDRMaxResistance     = ( 256 * x[2] + x[3] )
-        self.constants.LDRPullUpResistance  = ( 256 * x[4] + x[5] ) / 10
-        self.constants.RainBeta             = ( 256 * x[6] + x[7] )
-        self.constants.RainResAt25          = ( 256 * x[8] + x[9] ) / 10
-        self.constants.RainPullUpResistance = ( 256 * x[10] + x[11] ) / 10
-        
-        return [ 
-            { "zener_voltage": { 'name': 'Zener Constant', 'value': self.analog_cache.zener_voltage }},
-            { "LDRMaxResistance": { 'name': 'LDR Max Resistance', 'value': self.constants.LDRMaxResistance }},
-            { "LDRPullUpResistance": { 'name': 'LDR Pull Up Resistance', 'value': self.constants.LDRPullUpResistance }},
-            { "RainBeta": { 'name': 'Rain Beta', 'value': self.constants.RainBeta }},
-            { "RainResAt25": { 'name': 'Rain Resistance at 25C', 'value': self.constants.RainResAt25 }},
-            { "RainPullUpResistance": { 'name': 'Rain Pull Up Resistance', 'value': self.constants.RainPullUpResistance }},
+        """Constants"""
+        raw = packet[2:]
+        self.analog_cache.zener_voltage        = ( 256 * raw[0] + raw[1] ) / 100
+        self.constants.ldr_max_resistance      =   256 * raw[2] + raw[3]
+        self.constants.ldr_pull_up_resistance  = ( 256 * raw[4] + raw[5] ) / 10
+        self.constants.rain_beta               =   256 * raw[6] + raw[7]
+        self.constants.rain_res_at_25          = ( 256 * raw[8] + raw[9] ) / 10
+        self.constants.rain_pull_up_resistance = ( 256 * raw[10] + raw[11] ) / 10
+
+        return [
+            { "zener_voltage": { 'name': 'Zener Constant',
+                                'value': self.analog_cache.zener_voltage }},
+            { "ldr_max_resistance": { 'name': 'LDR Max Resistance',
+                                   'value': self.constants.ldr_max_resistance }},
+            { "ldr_pull_up_resistance": { 'name': 'LDR Pull Up Resistance',
+                                      'value': self.constants.ldr_pull_up_resistance }},
+            { "rain_beta": { 'name': 'Rain Beta', 'value': self.constants.rain_beta }},
+            { "rain_res_at_25": { 'name': 'Rain Resistance at 25C',
+                              'value': self.constants.rain_res_at_25 }},
+            { "rain_pull_up_resistance": { 'name': 'Rain Pull Up Resistance',
+                                       'value': self.constants.rain_pull_up_resistance }},
         ]
 
     def process_m(self, packet: bytes):
-        x = packet[2:]
-        self.auto_shutdown.delay  = ( 256 * x[0] + x[1] ) * 1.1
-        self.auto_shutdown.switch = x[2]
-        self.auto_shutdown.heat   = x[3]
-        if x[3] > 98:
+        """Auto Shutdown Config"""
+        raw = packet[2:]
+        self.auto_shutdown.delay  = ( 256 * raw[0] + raw[1] ) * 1.1
+        self.auto_shutdown.switch = raw[2]
+        self.auto_shutdown.heat   = raw[3]
+        if raw[3] > 98:
             self.auto_shutdown.heat = 10
         return [
-            { "auto_shutdown_dealy": { "name": "Auto Shutdown Delay", "value": self.auto_shutdown.delay, "unit": "seconds" }},
-            { "auto_shutdown_switch": { "name": "Auto Shutdown Switch State", "value": self.auto_shutdown.switch }},
-            { "auto_shutodwn_heater": { "name": "Auto Shutdown Rain Heat Level", "value": self.auto_shutdown.heat, "unit": "%" }}
+            { "auto_shutdown_dealy": { "name": "Auto Shutdown Delay",
+                                      "value": self.auto_shutdown.delay, "unit": "seconds" }},
+            { "auto_shutdown_switch": { "name": "Auto Shutdown Switch State",
+                                       "value": self.auto_shutdown.switch }},
+            { "auto_shutodwn_heater": { "name": "Auto Shutdown Rain Heat Level",
+                                       "value": self.auto_shutdown.heat, "unit": "%" }}
         ]
 
     def process_N(self, packet: bytes):
-        # Name
+        """Name"""
         return { "name": { 'name': 'Device Name', 'value': str(packet[2:],"ascii").strip() } }
 
     def process_p(self, packet: bytes ):
-        # Atmospheric Pressure, Pascals
+        """Atmospheric Pressure, Pascals"""
         results = []
-        x = int(str(packet[2:],"ascii").strip())
-        press = x / 16
-        results.append({ 'abspress': { 'name': 'Absolute Pressure', "raw": x, "value": round(press,1), "unit": "hPa" }})
-        if self.HASL > -999 and self.ambient_temp > -999:
-            press *= math.pow( 1 - ( 0.0065 * self.HASL / ( self.ambient_temp + 0.0065 * self.HASL + self.constants.AbsZero )), -5.275 )
-            results.append({ 'relpress': { 'name': 'Relative Pressure', "raw": x, "value": round(press,1), "unit": "hPa" }})
+        raw = int(str(packet[2:],"ascii").strip())
+        press = raw / 16
+        results.append({ 'abspress': { 'name': 'Absolute Pressure', "raw": raw,
+                                      "value": round(press,1), "unit": "hPa" }})
+        if self.hasl > -999 and self.ambient_temp > -999:
+            press *= math.pow( 1 - ( 0.0065 * self.hasl / ( self.ambient_temp + 0.0065 *
+                                      self.hasl + self.constants.abs_zero )), -5.275 )
+            results.append({ 'relpress': { 'name': 'Relative Pressure', "raw": raw,
+                                          "value": round(press,1), "unit": "hPa" }})
         return results
 
     def process_Q(self, packet: bytes):
-        # PWM Duty Cycle
-        x = int(str(packet[2:],"ascii").strip())
-        return { 'pwm': { 'raw': x, 'name': 'PWM Level', 'value': round( x * 100 / 1023, 1 ), "unit": "%" } }
+        """PWM Duty Cycle"""
+        raw = int(str(packet[2:],"ascii").strip())
+        return { 'pwm': { 'raw': raw, 'name': 'PWM Level', 'value': round( raw * 100 / 1023, 1 ),
+                         "unit": "%" } }
 
     def process_q(self, packet: bytes):
-        # Temperature of Atmospheric Pressure Sensor
-        x = int(str(packet[2:],"ascii").strip())
-        return { 'atmtemp': { 'raw': x, 'name': 'Temperature at Atm Press Sensor', 'value': round( x / 100, 1 ), 'unit': 'degC' } }
+        """Temperature of Atmospheric Pressure Sensor"""
+        raw = int(str(packet[2:],"ascii").strip())
+        return { 'atm_temp': { 'raw': raw, 'name': 'Temperature at Atm Press Sensor',
+                             'value': round( raw / 100, 1 ), 'unit': 'degC' } }
 
     def process_R(self, packet: bytes):
-        # Rain Frequence Counter
-        x = int(str(packet[2:],"ascii").strip())
-        return { 'rain_freq': { 'value': x, 'name': 'Rain Sensor Frequency', 'unit': 'Hz' } }
+        """Rain Frequence Counter"""
+        raw = int(str(packet[2:],"ascii").strip())
+        return { 'rain_freq': { 'value': raw, 'name': 'Rain Sensor Voltage', 'unit': 'mV' } }
 
     def process_t(self, packet: bytes):
-        # Temperature of Relative Humidity sensor
-        x = int(str(packet[2:],"ascii").strip())
-        if x == 100:
-            return
-        y = ( x * 1.7572 ) - 46.85
-        self.ambient_temp = y
-        return { 'hum_temp': { 'raw': x, 'name': 'Temperature at Humidity Sensor', 'value': round( y, 1), 'unit': 'degC' } }
+        """Temperature of Relative Humidity sensor"""
+        raw = int(str(packet[2:],"ascii").strip())
+        val = ( raw * 1.7572 ) - 46.85
+        self.ambient_temp = val
+        if raw != 100:
+            return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
+                              'value': round( val, 1), 'unit': 'degC' } }
 
     def process_th(self, packet: bytes):
-        # Temperature of Relative Humidity sensor
-        x = int(str(packet[3:],"ascii").strip())
-        y = ( x * 175.72 / 65536 ) - 46.85
-        self.ambient_temp = y
-        return { 'hum_temp': { 'raw': x, 'name': 'Temperature at Humidity Sensor', 'value': round( y, 1 ), 'unit': 'degC' } }
+        """High Res Temperature of Relative Humidity sensor"""
+        raw = int(str(packet[3:],"ascii").strip())
+        val = ( raw * 175.72 / 65536 ) - 46.85
+        self.ambient_temp = val
+        return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
+                              'value': round( val, 1 ), 'unit': 'degC' } }
 
     def process_V(self, packet: bytes):
-        # Firmware Version Number
-        x = int(str(packet[2:14],"ascii").strip())/100
-        return { 'version': { 'name': 'FW Version', 'value': x } }
+        """Firmware Version Number"""
+        raw = int(str(packet[2:14],"ascii").strip())/100
+        return { 'version': { 'name': 'FW Version', 'value': raw } }
 
     def process_v(self, packet: bytes):
-        # is Wind Sensor Present
-        x = int(str(packet[2:],"ascii").strip())
-        return { "windpresent": { 'name': 'Wind Sensor Present?', 'value': x } }
+        """is Wind Sensor Present"""
+        raw = int(str(packet[2:],"ascii").strip())
+        return { "windpresent": { 'name': 'Wind Sensor Present?', 'value': raw } }
 
     def process_w(self, packet: bytes, sensor: int = 1):
-        # Wind Speed
-        # sensor: 
-        #   0 = grey model ( discontinued )
-        #   1 = black model
-        x = int(str(packet[2:],"ascii").strip())
-        if sensor==0:
-            return { "wind": x }
-        elif sensor==1:
-            if x == 0:
-                wind = 0
-            else:
-                wind = x * 0.84 + 3
-            return { "wind": { 'raw': x, 'name': 'Wind Speed', 'value': round(wind,1), 'unit': 'km/h' } }
+        """
+        Wind Speed
+        sensor:
+          0 = grey model ( discontinued )
+          1 = black model
+        """
+        raw = int(str(packet[2:],"ascii").strip())
+        wind = raw
 
-    def process_X(self, packet: bytes):
+        if sensor==1:
+            if wind != 0:
+                wind = wind * 0.84 + 3
+
+        return { "wind": { 'raw': raw, 'name': 'Wind Speed', 'value': round(wind,1),
+                          'unit': 'km/h' } }
+
+    def process_X(self, packet: bytes): # pylint: disable=unused-argument
+        """The switch output is OPEN"""
         return { "switch": { 'name': 'Switch State', 'value': "open" } }
 
-    def process_Y(self, packet: bytes):
+    def process_Y(self, packet: bytes): # pylint: disable=unused-argument
+        """The switch output is CLOSED"""
         return { "switch": { 'name': 'Switch State', 'value': "closed" } }
 
-    def get_atm_temp(self) -> None:
+    def get_atm_temp(self):
+        """Request the Atmospheric Temperature"""
         self.reset_serial_buffers()
         self.serial.write(b"q!")
         return self.read_block()
 
-    def get_constants(self) -> None:
+    def get_constants(self):
+        """Request the Constants"""
         self.reset_serial_buffers()
         self.serial.write(b"M!")
         return self.read_block()
 
-    def get_humidity(self) -> None:
+    def get_humidity(self):
+        """Request the Humidity"""
         self.reset_serial_buffers()
         self.serial.write(b"h!")
         return self.read_block()
 
-    def get_hum_temp(self) -> None:
+    def get_hum_temp(self):
+        """Request the Humidity Sensor Temperature"""
         self.reset_serial_buffers()
         self.serial.write(b"t!")
         return self.read_block()
 
-    def get_name(self) -> None:
+    def get_name(self):
+        """Request the Name"""
         self.reset_serial_buffers()
         self.serial.write(b"A!")
         return self.read_block()
 
-    def get_pressure(self) -> None:
+    def get_pressure(self):
+        """Request the Atmospheric Pressure"""
         self.reset_serial_buffers()
         self.serial.write(b"p!")
         return self.read_block()
 
-    def set_pwm(self,pwm) -> None:
+    def set_pwm(self,pwm):
+        """Set the PWM duty cycle"""
         packet = "P"+("0000"+str(max(min(1023,pwm),0)))[-4:]+"!"
         self.reset_serial_buffers()
         self.serial.write(str.encode(packet,"ascii"))
 
-    def get_pwm(self) -> None:
+    def get_pwm(self):
+        """Request the PWM duty cycle"""
         self.reset_serial_buffers()
         self.serial.write(b"Q!")
         return self.read_block()
 
-    def get_rain_freq(self) -> None:
+    def get_rain_freq(self):
+        """Request the Rain Frequency"""
         self.reset_serial_buffers()
         self.serial.write(b"E!")
         return self.read_block()
 
-    def get_sensor_temp(self) -> None:
+    def get_sensor_temp(self):
+        """Request the sensor temperature"""
         self.reset_serial_buffers()
         self.serial.write(b"T!")
         return self.read_block()
 
-    def get_serial(self) -> None:
+    def get_serial(self):
+        """Request the serial number"""
         self.reset_serial_buffers()
         self.serial.write(b"K!")
         return self.read_block()
 
-    def set_shutdown(self, delay: int, state: int, heat_power: int) -> None:
-        '''
-        auto_shutdown.delay  = ( 256 * x[0] + x[1] ) * 1.1
-        auto_shutdown.switch = x[2]
-        auto_shutdown.heat   = x[3]
-        '''
+    def set_shutdown(self, delay: int, state: int, heat_power: int):
+        """
+        SET the auto shutdown parameters
+        auto_shutdown.delay  = ( 256 * raw[0] + raw[1] ) * 1.1
+        auto_shutdown.switch = raw[2]
+        auto_shutdown.heat   = raw[3]
+        """
         packet = [ "l", 0, 0, 0, 0, " ", " ", " ", " ", " ", " ", " ", " ", "!" ]
 
-        d = math.floor(delay / 1.1)
-        if d >= 256:
-            packet[1] = math.floor(d/256)
-        
-        packet[2] = d - ( packet[1] * 256 )
+        delay = math.floor(delay / 1.1)
+        if delay >= 256:
+            packet[1] = math.floor(delay/256)
+
+        packet[2] = delay - ( packet[1] * 256 )
         packet[3] = max(min(2,state),0)
         packet[4] = max(min(99,heat_power),0)
 
         self.reset_serial_buffers()
         self.serial.write(packet)
 
-    def get_shutdown(self) -> None:
+    def get_shutdown(self):
+        """Request the auto shutdown parameters"""
         self.reset_serial_buffers()
         self.serial.write(b"m!")
         return self.read_block()
-    
-    def get_sky_irtemp(self) -> None:
+
+    def get_sky_irtemp(self):
+        """Request the IR Sky Temperature"""
         self.reset_serial_buffers()
         self.serial.write(b"S!")
         return self.read_block()
 
-    def get_switch(self) -> None:
+    def get_switch(self):
+        """Request the switch state"""
         self.reset_serial_buffers()
         self.serial.write(b"F!")
         return self.read_block()
-    
-    def set_switch_close(self) -> None:
+
+    def set_switch_close(self):
+        """Set the switch to 'closed' state"""
         self.reset_serial_buffers()
         self.serial.write(b"H!")
         return self.read_block()
 
-    def set_switch_open(self) -> None:
+    def set_switch_open(self):
+        """Set the switch to 'open' state"""
         self.reset_serial_buffers()
         self.serial.write(b"G!")
         return self.read_block()
 
-    def get_values(self) -> None:
+    def get_values(self):
+        """Request the values list"""
         self.reset_serial_buffers()
         self.serial.write(b"C!")
         return self.read_block()
 
-    def get_version(self) -> None:
+    def get_version(self):
+        """Request the Firmware Version"""
         self.reset_serial_buffers()
         self.serial.write(b"B!")
         return self.read_block()
 
-    def get_wind_sensor(self) -> None:
+    def get_wind_sensor(self):
+        """Request if the Wind Sensor is present"""
         self.reset_serial_buffers()
         self.serial.write(b"v!")
         return self.read_block()
 
-    def get_wind_speed(self) -> None:
+    def get_wind_speed(self):
+        """Request the wind speed"""
         self.reset_serial_buffers()
         self.serial.write(b"V!")
         return self.read_block()
 
-    def reset_serial_buffers(self) -> None:
+    def reset_serial_buffers(self):
+        """Reset the serial buffers in the CloudWatcher"""
         self.serial.write(b"z!")
         self.read_block()
 
-    def get_adjusted_sky(self, Ts: float, Ta: float, model: SkyTemperatureModel = default_sky_temperature_model) -> float:
-        if abs((model.K2 / 10 - Ta)) < 1:
-            T67 = (
-                math.copysign(1, model.K6)
-                * math.copysign(1, Ta - model.K2 / 10)
-                * abs((model.K2 / 10 - Ta))
+    def get_adjusted_sky(self, t_s: float, t_a: float = -999,
+                         model: SkyTemperatureModel = default_sky_temperature_model) -> float:
+        """Compute the adjuted sky temperature, per Lunatico's formula"""
+        if t_a == -999:
+            if self.ambient_temp > -999:
+                t_a = self.ambient_temp
+            else:
+                return None
+
+        if abs((model.k_2 / 10 - t_a)) < 1:
+            t_67 = (
+                math.copysign(1, model.k_6)
+                * math.copysign(1, t_a - model.k_2 / 10)
+                * abs((model.k_2 / 10 - t_a))
             )
         else:
-            T67 = (
-                model.K6
+            t_67 = (
+                model.k_6
                 / 10
-                * math.copysign(1, Ta - model.K2 / 10)
-                * (math.log(abs((model.K2 / 10 - Ta))) / math.log(10) + model.K7 / 100)
+                * math.copysign(1, t_a - model.k_2 / 10)
+                * (math.log(abs((model.k_2 / 10 - t_a))) / math.log(10) + model.k_7 / 100)
             )
 
-        Td = (
-            (model.K1 / 100) * (Ta - model.K2 / 10)
-            + (model.K3 / 100) * pow(math.exp(Ta * model.K4 / 1000), model.K5 / 100)
-            + T67
+        t_d = (
+            (model.k_1 / 100) * (t_a - model.k_2 / 10)
+            + (model.k_3 / 100) * pow(math.exp(t_a * model.k_4 / 1000), model.k_5 / 100)
+            + t_67
         )
 
-        return round(Ts-Td, 2)
+        return round(t_s - t_d, 2)

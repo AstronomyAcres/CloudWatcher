@@ -16,4 +16,6 @@
 #                         MQTT topic prefix
 #
 
-OPTS='-b localhost -i 15 -e 1222 -t cloudwatcher'
+
+OPTS='-b localhost -i 15 -e 1222 -r -t cloudwatcher/allsky'
+
