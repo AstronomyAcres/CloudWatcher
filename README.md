@@ -199,6 +199,11 @@ systemctl status cloudwatcher@ttyUSB0
 
 
 
+## Upgrading from 1.2:
+Nothing changes unless you add `--ha-discovery` ( see Home Assistant above ).
+With a broker, cw2mqtt now also publishes `online` / `offline` to
+`<topic>/availability`.
+
 ## Upgrading from 1.1:
 The rain sensor value moves from `<topic>/rain_freq` to `<topic>/rain_mvolt`
 ( key `rain_mvolt` in `status` ), named `Rain Sensor Voltage` in `mV`; the
