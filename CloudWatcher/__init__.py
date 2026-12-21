@@ -3,7 +3,7 @@ Packet processing functions for cw2mqtt
 See: https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py
 '''
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 __author__ = "Michael J. Kidd"
 
 from dataclasses import dataclass
