@@ -72,7 +72,7 @@ def is_reading(entry) -> bool:
 class Bridge: # pylint: disable=too-many-instance-attributes
     """Polls a CloudWatcher and publishes the readings"""
 
-    def __init__(self, cw, publish, interval: int = 15, # pylint: disable=too-many-arguments
+    def __init__(self, cw, publish, interval: int = 15, *,
                  sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL,
                  heater: Optional[cf.RainHeater] = None):
         """
@@ -428,8 +428,8 @@ def main(argv=None):
                          sky_quality_reference = args.sqm_reference)
     sky_model = cf.SkyTemperatureModel(*args.sky_model)
     print(f"Sky temperature model: {sky_model}", flush=True)
-    Bridge(cw, publish, args.interval, sky_model,
-           cf.RainHeater(heater_config) if heater_config else None).run()
+    Bridge(cw, publish, args.interval, sky_model=sky_model,
+           heater=cf.RainHeater(heater_config) if heater_config else None).run()
 
 if __name__ == "__main__":
     main()

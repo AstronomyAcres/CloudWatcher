@@ -95,7 +95,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
     serial: serial.Serial
     has8: bool
 
-    def __init__(self, port: str, hasl: float, # pylint: disable=too-many-arguments
+    def __init__(self, port: str, hasl: float, *,
                  startup_delay: float = STARTUP_DELAY, wind_sensor: int = WIND_BLACK,
                  sky_quality_reference: float = 19.6):
         """
@@ -257,14 +257,13 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         """Process the block of 15 characters"""
         assert block[0] == 33
         # Binary blocks (M, m) may have non-ASCII bytes after the type letter
-        ret = block[1:3].decode('ascii', 'replace').strip()
-        method = getattr(self, f"process_{ret}", None)
-        if method is None:
-            ret = block[1:2].decode('ascii', 'replace').strip()
-            method = getattr(self, f"process_{ret}", None)
-        if method is None:
-            return { f"unknown_{ret}": f"{block}"}
-        return method(block)
+        # Two letter types ( hh, th ) first, then one letter ( h, t, 1 ... )
+        for end in (3, 2):
+            method = getattr(self, f"process_{block[1:end].decode('ascii', 'replace').strip()}",
+                             None)
+            if callable(method):
+                return method(block)
+        return { f"unknown_{block[1:2].decode('ascii', 'replace').strip()}": f"{block}"}
 
     def process_ntc(self, raw: int,pull_up: float,at25: float,beta: float) -> float:
         """Process NTC Temperature sensor data"""
