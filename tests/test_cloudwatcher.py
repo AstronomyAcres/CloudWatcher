@@ -270,6 +270,10 @@ class DecodingTest(Sleepless):
         self.assertNotIn('light', res)
         self.assertIn('mpsas', res)
 
+    def test_sqm_reference_default(self):
+        """Lunatico's default SQReference"""
+        self.assertEqual(make_cw().constants.sky_quality_refernce, 19.6)
+
     def test_sqm_reference(self):
         block = blk("!8      25000")      # 2.5 * log10(10) = 2.5
         self.assertEqual(make_cw(sky_quality_reference=19.6).process_8(block, 20)['mpsas']

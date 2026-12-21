@@ -1,9 +1,13 @@
 """Packaging for the CloudWatcher library and cw2mqtt"""
+import re
 from setuptools import setup
+
+with open('CloudWatcher/__init__.py', encoding='utf-8') as init:
+    VERSION = re.search(r'^__version__ = "([^"]+)"', init.read(), re.M).group(1)
 
 setup(
     name='CloudWatcher',
-    version='1.0.0',
+    version=VERSION,
     description='CloudWatcher API to MQTT Publisher',
     url='https://github.com/AstronomyAcres/CloudWatcher',
     author='Michael J. Kidd',

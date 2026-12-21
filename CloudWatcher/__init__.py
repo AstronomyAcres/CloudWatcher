@@ -3,7 +3,7 @@ Packet processing functions for cw2mqtt
 See: https://github.com/linuxkidd/cw2mqtt
 '''
 
-__version__ = "0.9"
+__version__ = "1.1.0"
 __author__ = "Michael J. Kidd"
 
 from dataclasses import dataclass
@@ -97,7 +97,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
 
     def __init__(self, port: str, hasl: float, # pylint: disable=too-many-arguments
                  startup_delay: float = STARTUP_DELAY, wind_sensor: int = WIND_BLACK,
-                 sky_quality_reference: float = 22):
+                 sky_quality_reference: float = 19.6):
         """
         port:                  serial port, e.g. /dev/ttyUSB0
         hasl:                  height above sea level in meters
@@ -416,9 +416,11 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         return { "name": { 'name': 'Device Name', 'value': str(packet[2:],"ascii").strip() } }
 
     def process_p(self, packet: bytes ):
-        """Atmospheric Pressure, Pascals"""
+        """Atmospheric Pressure, hPa"""
         results = []
         raw = int(str(packet[2:],"ascii").strip())
+        # Rs232_Comms_v130 says raw / 16 is in Pa, but on real units it is in
+        # hPa ( raw ~16000 -> ~1000 hPa ).
         press = raw / 16
         results.append({ 'abspress': { 'name': 'Absolute Pressure', "raw": raw,
                                       "value": round(press,1), "unit": "hPa" }})

@@ -33,8 +33,7 @@ options:
   -a, --anemometer {black,gray}
                         Anemometer model ( default black; gray is the original model )
   -s, --sqm-reference SQM_REFERENCE
-                        SQReference for the MPSAS light sensor ( default 22; Lunatico's default is
-                        19.6 )
+                        SQReference for the MPSAS light sensor ( default 19.6, as in Lunatico's software )
 ```
 
 Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less

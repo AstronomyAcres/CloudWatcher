@@ -275,9 +275,9 @@ def main(argv=None):
     parser.add_argument("-t", "--topic",    default = "cloudwatcher", help="MQTT topic prefix")
     parser.add_argument("-a", "--anemometer", choices = [ "black", "gray" ], default = "black",
                         help="Anemometer model ( default black; gray is the original model )")
-    parser.add_argument("-s", "--sqm-reference", default = 22, type=float,
-                        help="SQReference for the MPSAS light sensor ( default 22; "
-                             "Lunatico's default is 19.6 )")
+    parser.add_argument("-s", "--sqm-reference", default = 19.6, type=float,
+                        help="SQReference for the MPSAS light sensor "
+                             "( default 19.6, as in Lunatico's software )")
     args = parser.parse_args(argv)
 
     signal.signal(signal.SIGINT, signal_handler)
