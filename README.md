@@ -54,13 +54,9 @@ OPTS='-b localhost -k 33 0 8 100 100 0 0 ...'
 
 | Coefficients            | Notes                                                    |
 |-------------------------|----------------------------------------------------------|
-| `43 50 20 30 80 0 0`    | cw2mqtt default ( "Allsky" )                             |
-| `53 55 20 30 80 0 0`    | "Obs2"                                                   |
 | `33 0 0 0 0 0 0`        | Lunatico's default: a linear correction                  |
 | `33 0 8 100 100 0 0`    | Lunatico's suggestion, more correction above 30 degC     |
 | `100 0 0 0 0 0 0`       | no model: sky temperature minus ambient temperature      |
-
-Other combinations tried: `30 200 6 140 100 0 0` and `60 260 20 30 80 0 0`.
 
 To tune it, follow the clouds value through a clear day: it should stay
 level as the ambient temperature changes. If it drifts down as it gets
