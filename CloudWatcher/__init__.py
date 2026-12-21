@@ -55,12 +55,27 @@ class SkyTemperatureModel:
 
 default_sky_temperature_model = SkyTemperatureModel(100,0,0,0,0,0,0)
 
+# Valid range for the RH sensor's temperature (Rs232_Comms_v130): outside it,
+# both the temperature and humidity readings of that sensor are invalid.
+RH_TEMP_MIN = -40
+RH_TEMP_MAX = 80
+
+# Readings older than this (seconds) are not used as the ambient temperature.
+AMBIENT_MAX_AGE = 300
+
+def sgn(value: float) -> int:
+    """VB-style Sgn(): -1, 0 or 1 (math.copysign never returns 0)"""
+    if value > 0:
+        return 1
+    if value < 0:
+        return -1
+    return 0
+
 class CloudWatcherException(Exception):
     """Exception class"""
 
-class CloudWatcher: # pylint: disable=too-many-public-methods
+class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-attributes
     """Main CloudWatcher class"""
-    ambient_temp: float
     analog_cache: CWAnalogCache
     AutoShutdown: AutoShutdown
     constants: CWConstants
@@ -74,7 +89,10 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
         self.errors = 0
         self.has8 = False
         self.hasl = hasl
-        self.ambient_temp = -999
+        # (value, time.time()) of the last valid reading, or None
+        self.rh_temp = None
+        self.ir_sensor_temp = None
+        self.rh_sensor_valid = True
         self.serial = serial.Serial(
             port = port,
             baudrate = 9600,
@@ -107,6 +125,29 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
             heat = 0.
         )
 
+
+    @property
+    def ambient_temp(self) -> float:
+        """
+        Ambient temperature in degC, or -999 when unknown.
+        Per the CloudWatcher manual, the RH sensor's temperature is used when
+        available, otherwise the IR sensor's own temperature.
+        """
+        now = time.time()
+        for reading in (self.rh_temp, self.ir_sensor_temp):
+            if reading is not None and now - reading[1] <= AMBIENT_MAX_AGE:
+                return reading[0]
+        return -999
+
+    def _set_rh_temp(self, val: float) -> bool:
+        """Record an RH sensor temperature; returns False when it is out of range"""
+        if RH_TEMP_MIN <= val <= RH_TEMP_MAX:
+            self.rh_sensor_valid = True
+            self.rh_temp = (val, time.time())
+            return True
+        self.rh_sensor_valid = False
+        self.rh_temp = None
+        return False
 
     def open(self):
         """Open the serial port"""
@@ -195,6 +236,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
     def process_2(self, packet: bytes):
         """IR Ambient Temperature"""
         raw = int(str(packet[2:], "ascii").strip())
+        self.ir_sensor_temp = (raw / 100, time.time())
         return { 'ambir': { 'raw': raw, 'name': 'Ambient IR Temp', 'value': round(raw/100,2),
                            'unit': 'degC' } }
 
@@ -258,18 +300,21 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
     def process_h(self, packet: bytes):
         """Humidity"""
         raw = int(str(packet[2:], "ascii").strip())
-        if raw == 100:
+        if raw == 100 or not self.rh_sensor_valid:
             # sensor error
-            return
-        raw = min([ max([ 0, raw ]), 100 ])
-        return { 'hum': { 'raw': raw, 'name': 'Humidity', 'value': round( raw * 125 / 100 - 6, 1 ),
+            return None
+        rh_val = min(max(raw * 125 / 100 - 6, 0), 100)
+        return { 'hum': { 'raw': raw, 'name': 'Humidity', 'value': round( rh_val, 1 ),
                          'unit': '%' } }
 
     def process_hh(self, packet: bytes):
         """High Res Humidity"""
         raw = int(str(packet[3:], "ascii").strip())
+        if not self.rh_sensor_valid:
+            return None
+        rh_val = min(max(raw * 125 / 65536 - 6, 0), 100)
         return { 'hum': { 'raw': raw, 'name': 'Humidity',
-                         'value': round( raw * 125 / 65536 - 6, 1 ), 'unit': '%' } }
+                         'value': round( rh_val, 1 ), 'unit': '%' } }
 
     def process_K(self, packet: bytes):
         """Serial Number"""
@@ -355,17 +400,22 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
     def process_t(self, packet: bytes):
         """Temperature of Relative Humidity sensor"""
         raw = int(str(packet[2:],"ascii").strip())
+        if raw == 100:
+            # sensor error
+            self._set_rh_temp(-999)
+            return None
         val = ( raw * 1.7572 ) - 46.85
-        self.ambient_temp = val
-        if raw != 100:
-            return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
-                              'value': round( val, 1), 'unit': 'degC' } }
+        if not self._set_rh_temp(val):
+            return None
+        return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
+                          'value': round( val, 1), 'unit': 'degC' } }
 
     def process_th(self, packet: bytes):
         """High Res Temperature of Relative Humidity sensor"""
         raw = int(str(packet[3:],"ascii").strip())
         val = ( raw * 175.72 / 65536 ) - 46.85
-        self.ambient_temp = val
+        if not self._set_rh_temp(val):
+            return None
         return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
                               'value': round( val, 1 ), 'unit': 'degC' } }
 
@@ -445,6 +495,8 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
         packet = "P"+("0000"+str(max(min(1023,pwm),0)))[-4:]+"!"
         self.reset_serial_buffers()
         self.serial.write(str.encode(packet,"ascii"))
+        # The device answers with !Q and a handshake; consume it
+        return self.read_block()
 
     def get_pwm(self):
         """Request the PWM duty cycle"""
@@ -477,18 +529,23 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
         auto_shutdown.switch = raw[2]
         auto_shutdown.heat   = raw[3]
         """
-        packet = [ "l", 0, 0, 0, 0, " ", " ", " ", " ", " ", " ", " ", " ", "!" ]
-
-        delay = math.floor(delay / 1.1)
-        if delay >= 256:
-            packet[1] = math.floor(delay/256)
-
-        packet[2] = delay - ( packet[1] * 256 )
-        packet[3] = max(min(2,state),0)
-        packet[4] = max(min(99,heat_power),0)
+        units = max(min(math.floor(delay / 1.1), 0xFFFF), 0)
+        payload = bytes([
+            units >> 8,
+            units & 0xFF,
+            max(min(2, int(state)), 0),
+            max(min(99, int(heat_power)), 0),
+        ])
+        if b"!" in payload:
+            # The firmware ends a command at '!' (0x21): this value would be
+            # cut short and the stored parameters left undefined.
+            raise CloudWatcherException(
+                "Shutdown parameters encode a '!' byte (0x21); adjust the delay "
+                "or the heater power by one unit")
 
         self.reset_serial_buffers()
-        self.serial.write(packet)
+        self.serial.write(b"l" + payload + b" " * 8 + b"!")
+        return self.read_block()
 
     def get_shutdown(self):
         """Request the auto shutdown parameters"""
@@ -560,15 +617,15 @@ class CloudWatcher: # pylint: disable=too-many-public-methods
 
         if abs((model.k_2 / 10 - t_a)) < 1:
             t_67 = (
-                math.copysign(1, model.k_6)
-                * math.copysign(1, t_a - model.k_2 / 10)
+                sgn(model.k_6)
+                * sgn(t_a - model.k_2 / 10)
                 * abs((model.k_2 / 10 - t_a))
             )
         else:
             t_67 = (
                 model.k_6
                 / 10
-                * math.copysign(1, t_a - model.k_2 / 10)
+                * sgn(t_a - model.k_2 / 10)
                 * (math.log(abs((model.k_2 / 10 - t_a))) / math.log(10) + model.k_7 / 100)
             )
 

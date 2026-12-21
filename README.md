@@ -21,7 +21,7 @@ usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [
 options:
   -h, --help            show this help message and exit
   -b BROKER, --broker BROKER
-                        MQTT Broker to publish to
+                        MQTT Broker to publish to ( none: print to stdout )
   -e ELEVATION, --elevation ELEVATION
                         Elevation above Sea Level in Meters ( for relative atmospheric pressure calculation )
   -i INTERVAL, --interval INTERVAL
@@ -58,3 +58,10 @@ systemctl status cloudwatcher@ttyUSB0
   - Note: Again, use the correct port, in place of `ttyUSB0`
 
 
+
+## Tests:
+The tests use a simulated CloudWatcher on a fake serial port, so no hardware
+is needed:
+```
+python3 -m unittest discover -s tests -t .
+```

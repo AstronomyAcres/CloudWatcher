@@ -1,0 +1,208 @@
+"""Tests for the MQTT bridge"""
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+import CloudWatcher as cf
+from CloudWatcher import cw2mqtt
+from tests.fake_serial import FakeSerial, BASIC, FULL, blk
+
+
+class Recorder:
+    """Collects what the bridge publishes"""
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, key, payload, retain=None):
+        self.calls.append((key, json.loads(json.dumps(payload)), retain))
+
+    def keys(self):
+        """Published keys, in order"""
+        return [c[0] for c in self.calls]
+
+    def last(self, key):
+        """Last payload published for key"""
+        return [c[1] for c in self.calls if c[0] == key][-1]
+
+
+class BridgeTestCase(unittest.TestCase):
+    """Bridge on a fake device, without real sleeps or console noise"""
+
+    def setUp(self):
+        patcher = mock.patch.object(cf.time, "sleep", lambda s: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def make_bridge(self, responses):
+        """Bridge, recorder and captured stdout"""
+        with mock.patch.object(cf.serial, "Serial", lambda **kw: FakeSerial(responses)):
+            cw = cf.CloudWatcher("/dev/fake", 0)
+        rec = Recorder()
+        return cw2mqtt.Bridge(cw, rec, interval=0), rec
+
+    def cycles(self, bridge, count=1):
+        """Run cycles quietly; returns the last status"""
+        status = None
+        with redirect_stdout(io.StringIO()):
+            for _ in range(count):
+                status = bridge.cycle()
+        return status
+
+
+class TrimListTest(unittest.TestCase):
+    """Outlier filter ( avg +/- 1 stdev )"""
+
+    def test_drops_outlier(self):
+        self.assertEqual(cw2mqtt.trim_list([10, 10, 10, 10, 100]), [10, 10, 10, 10])
+
+    def test_keeps_identical_values(self):
+        self.assertEqual(cw2mqtt.trim_list([5, 5, 5]), [5, 5, 5])
+
+    def test_never_empty(self):
+        self.assertEqual(cw2mqtt.trim_list([0, 10]), [0, 10])
+
+
+class BasicUnitTest(BridgeTestCase):
+    """Older unit: no RH sensor, no anemometer"""
+
+    def test_cycles_without_crashing(self):
+        bridge, rec = self.make_bridge(BASIC)
+        status = self.cycles(bridge, 3)
+        self.assertIn('skyir', status)
+        self.assertNotIn('gust', rec.keys())
+        self.assertNotIn('dewpt', rec.keys())
+        self.assertEqual(rec.keys()[-1], 'status')
+
+    def test_clouds_use_ir_sensor_temperature(self):
+        bridge, rec = self.make_bridge(BASIC)
+        self.cycles(bridge)
+        expected = bridge.cw.get_adjusted_sky(-15.0, 12.0, cw2mqtt.CLOUD_MODEL)
+        self.assertEqual(rec.last('clouds')['value'], round(expected, 1))
+
+    def test_no_clouds_without_any_ambient(self):
+        responses = dict(BASIC)
+        del responses[b"T!"]
+        bridge, rec = self.make_bridge(responses)
+        self.cycles(bridge, 2)
+        self.assertNotIn('clouds', rec.keys())
+        self.assertEqual(bridge.cloud_list, [])
+
+    def test_startup_is_retained(self):
+        bridge, rec = self.make_bridge(BASIC)
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        self.assertIn('serial', rec.keys())
+        self.assertTrue(all(c[2] is True for c in rec.calls))
+
+
+class FullUnitTest(BridgeTestCase):
+    """Unit with RH sensor and anemometer"""
+
+    def test_gust_dewpoint_clouds(self):
+        bridge, rec = self.make_bridge(FULL)
+        status = self.cycles(bridge, 2)
+        self.assertEqual(rec.last('gust')['value'], 11.4)
+        self.assertEqual(status['hum']['value'], 69.0)
+        self.assertIn('dewpt', status)
+        self.assertIn('clouds', status)
+        # wind keeps a rolling list across cycles
+        self.assertEqual(len(bridge.lists['wind']), 10)
+
+    def test_wind_lost_drops_gust(self):
+        """No stale gust once the anemometer stops answering"""
+        bridge, rec = self.make_bridge(FULL)
+        self.cycles(bridge)
+        del bridge.cw.serial.responses[b"V!"]
+        rec.calls.clear()
+        status = self.cycles(bridge)
+        self.assertNotIn('gust', rec.keys())
+        self.assertNotIn('gust', status)
+
+    def test_averages_without_outlier(self):
+        bridge, rec = self.make_bridge(FULL)
+        answers = iter([blk("!1      -1500")] * 4 + [blk("!1       2000")])
+        real_write = bridge.cw.serial.write
+
+        def write(data):
+            if data == b"S!":
+                bridge.cw.serial.responses[b"S!"] = [next(answers)]
+            return real_write(data)
+        bridge.cw.serial.write = write
+        self.cycles(bridge)
+        self.assertEqual(rec.last('skyir')['value'], -15.0)
+
+
+class RobustnessTest(BridgeTestCase):
+    """Unexpected replies must not stop the bridge"""
+
+    def test_unknown_block_ignored(self):
+        responses = dict(FULL)
+        responses[b"C!"] = FULL[b"C!"] + [blk("!Z  future")]
+        bridge, rec = self.make_bridge(responses)
+        status = self.cycles(bridge, 2)
+        self.assertNotIn('unknown_Z', rec.keys())
+        self.assertIn('zvolt', status)
+
+    def test_non_numeric_value_ignored(self):
+        responses = dict(FULL)
+        responses[b"E!"] = [blk("!X")]          # switch state, value "open"
+        bridge, rec = self.make_bridge(responses)
+        self.cycles(bridge)
+        self.assertNotIn('switch', rec.keys())
+
+    def test_garbage_ignored(self):
+        responses = dict(FULL)
+        responses[b"S!"] = [blk(b"!1  \xff\xfe garbage")]
+        bridge, rec = self.make_bridge(responses)
+        status = self.cycles(bridge)
+        self.assertNotIn('skyir', status)
+        self.assertNotIn('clouds', rec.keys())
+
+
+class MainTest(unittest.TestCase):
+    """Command line and MQTT setup"""
+
+    def test_no_broker_prints_instead_of_crashing(self):
+        with mock.patch.object(cf.serial, "Serial", lambda **kw: FakeSerial(BASIC)), \
+             mock.patch.object(cw2mqtt.Bridge, "run", lambda self: self.startup()), \
+             mock.patch.object(cf.time, "sleep", lambda s: None), \
+             mock.patch.object(cw2mqtt, "make_mqtt_publisher") as mqtt_pub:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                cw2mqtt.main(["-p", "/dev/fake", "-t", "cw"])
+        mqtt_pub.assert_not_called()
+        self.assertIn('cw/serial {"name": "Serial Number", "value": "1234"}', out.getvalue())
+
+    def test_mqtt_publisher_runs_network_loop(self):
+        import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
+        client = mock.MagicMock()
+        client.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
+        with mock.patch.object(mqtt, "Client", return_value=client) as ctor:
+            publish = cw2mqtt.make_mqtt_publisher("broker.local", "cw", retain=False)
+        # no fixed client id: several instances can share a broker
+        self.assertEqual(ctor.call_args.args[1:], ())
+        self.assertNotIn("client_id", ctor.call_args.kwargs)
+        client.connect_async.assert_called_once_with("broker.local", port=1883)
+        client.loop_start.assert_called_once()
+        client.reconnect_delay_set.assert_called_once()
+
+        publish("skyir", {"value": 1})
+        client.publish.assert_called_with("cw/skyir", '{"value": 1}', retain=False)
+        publish("serial", {"value": "1"}, True)
+        client.publish.assert_called_with("cw/serial", '{"value": "1"}', retain=True)
+
+    def test_on_connect_does_not_raise(self):
+        import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
+        client = mock.MagicMock()
+        with mock.patch.object(mqtt, "Client", return_value=client):
+            cw2mqtt.make_mqtt_publisher("broker.local", "cw", retain=False)
+        with redirect_stdout(io.StringIO()):
+            client.on_connect(client, None, {}, 0, None)     # paho 2.x
+            client.on_connect(client, None, {}, 0)           # paho 1.x
+            client.on_disconnect(client, None, {}, 0, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
