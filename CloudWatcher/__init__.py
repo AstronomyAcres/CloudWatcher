@@ -667,3 +667,161 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         )
 
         return round(t_s - t_d, 2)
+
+
+@dataclass
+class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
+    """
+    Rain sensor heater settings, as in Lunatico's software
+    ( RainSensorHeaterAlgorithm.pdf; defaults are that document's example )
+    """
+    low_temp: float = 0             # below this ambient ( degC ) ...
+    low_delta: float = 6            # ... the target is low_temp + low_delta
+    high_temp: float = 20           # above this ambient ( degC ) ...
+    high_delta: float = 4           # ... the target is ambient + high_delta
+    min_power: float = 10           # minimum heater power ( % )
+    impulse_temp: float = 10        # heat impulse: ambient + impulse_temp ( degC ) ...
+    impulse_duration: float = 60    # ... held for this many seconds ...
+    impulse_cycle: float = 600      # ... after this many seconds of wet / rain
+    dry_threshold: float = 3200     # rain frequency above this is dry
+
+    @property
+    def impulse_enabled(self) -> bool:
+        """Setting any impulse field to zero disables the mechanism"""
+        return bool(self.impulse_temp and self.impulse_duration and self.impulse_cycle)
+
+
+# ( temperature difference > degC, power change in % ) for a 10 second read cycle
+HEATER_STEPS = ( (8, 40), (4, 20), (3, 10), (2, 6), (1, 4), (0.5, 2), (0.3, 1) )
+HEATER_STEP_PERIOD = 10
+# Longest period one adjustment is scaled for, e.g. after a pause
+HEATER_MAX_PERIOD = 60
+# Rain frequency below this is 'Unknown' ( sensor error ), not wet
+RAIN_UNKNOWN_BELOW = 40
+
+HEATER_NORMAL = "normal"
+HEATER_IMPULSE = "impulse"          # heating at 100 % to the impulse temperature
+HEATER_HOLD = "impulse_hold"        # holding the impulse temperature
+HEATER_NO_DATA = "no_data"          # temperatures unknown: minimum power
+
+
+class RainHeater: # pylint: disable=too-many-instance-attributes
+    """
+    Rain sensor heater control loop. It does no I/O: call update() once per
+    read cycle with the latest readings, and send the returned power to the
+    device ( set_pwm ).
+    """
+
+    def __init__(self, config: Optional[RainHeaterConfig] = None,
+                 power: Optional[float] = None):
+        self.config = config or RainHeaterConfig()
+        self.power = self.clamp(self.config.min_power if power is None else power)
+        self.mode = HEATER_NORMAL
+        self.target = None
+        self.wet_since = None
+        self.phase_since = None
+        self.last_update = None
+
+    def clamp(self, power: float) -> float:
+        """Limit a power to min_power .. 100 %"""
+        return min(max(power, self.config.min_power, 0), 100)
+
+    def target_temp(self, ambient: float) -> float:
+        """Rain sensor target temperature for an ambient temperature"""
+        cfg = self.config
+        if ambient < cfg.low_temp:
+            return cfg.low_temp + cfg.low_delta
+        if ambient > cfg.high_temp or cfg.high_temp <= cfg.low_temp:
+            return ambient + cfg.high_delta
+        delta = cfg.low_delta + ( (ambient - cfg.low_temp) * (cfg.high_delta - cfg.low_delta)
+                                  / (cfg.high_temp - cfg.low_temp) )
+        return ambient + delta
+
+    @staticmethod
+    def step(difference: float, period: float) -> float:
+        """Power change ( % ) for a temperature difference over a read period"""
+        for limit, change in HEATER_STEPS:
+            if abs(difference) > limit:
+                return change * period / HEATER_STEP_PERIOD
+        return 0
+
+    def _regulate(self, rain_temp: float, period: float):
+        difference = rain_temp - self.target
+        change = self.step(difference, period)
+        if difference > 0:
+            self.power = self.clamp(self.power - change)
+        elif difference < 0:
+            self.power = self.clamp(self.power + change)
+
+    def _track_wet(self, rain_freq: Optional[float], now: float):
+        if rain_freq is None:
+            return
+        if RAIN_UNKNOWN_BELOW <= rain_freq <= self.config.dry_threshold:
+            if self.wet_since is None:
+                self.wet_since = now
+        else:
+            self.wet_since = None
+
+    def update(self, ambient: Optional[float], rain_temp: Optional[float],
+               rain_freq: Optional[float], now: float) -> float:
+        """
+        One control step. ambient and rain_temp in degC ( None if unknown ),
+        rain_freq as read, now in seconds ( time.monotonic() ).
+        Returns the heater power in %.
+        """
+        cfg = self.config
+        period = HEATER_STEP_PERIOD if self.last_update is None else \
+            min(max(now - self.last_update, 0), HEATER_MAX_PERIOD)
+        self.last_update = now
+
+        if ambient is None or rain_temp is None:
+            self.mode = HEATER_NO_DATA
+            self.target = None
+            self.power = self.clamp(cfg.min_power)
+            return self.power
+        if self.mode == HEATER_NO_DATA:
+            self.mode = HEATER_NORMAL
+
+        self._track_wet(rain_freq, now)
+
+        if (self.mode == HEATER_NORMAL and cfg.impulse_enabled and self.wet_since is not None
+                and now - self.wet_since >= cfg.impulse_cycle):
+            self.mode = HEATER_IMPULSE
+            self.phase_since = now
+
+        if self.mode == HEATER_IMPULSE:
+            self.target = ambient + cfg.impulse_temp
+            if rain_temp >= self.target:
+                self.mode = HEATER_HOLD
+                self.phase_since = now
+            elif now - self.phase_since >= cfg.impulse_cycle:
+                # never reached the impulse temperature: give up
+                self._end_impulse(now)
+            else:
+                self.power = 100
+                return self.power
+
+        if self.mode == HEATER_HOLD:
+            if now - self.phase_since >= cfg.impulse_duration:
+                self._end_impulse(now)
+            else:
+                self.target = ambient + cfg.impulse_temp
+
+        if self.mode == HEATER_NORMAL:
+            self.target = self.target_temp(ambient)
+
+        self._regulate(rain_temp, period)
+        return self.power
+
+    def _end_impulse(self, now: float):
+        self.mode = HEATER_NORMAL
+        self.phase_since = None
+        # another impulse only after another full cycle of wet / rain
+        if self.wet_since is not None:
+            self.wet_since = now
+
+    def status(self) -> dict:
+        """The heater state, for publishing"""
+        return { 'heater': { 'name': 'Rain Sensor Heater', 'value': round(self.power, 1),
+                             'unit': '%', 'mode': self.mode,
+                             'target': None if self.target is None else round(self.target, 1) } }

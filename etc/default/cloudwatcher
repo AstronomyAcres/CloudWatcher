@@ -1,6 +1,8 @@
 # $ ./cw2mqtt.py --help
 # usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
-#                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7]
+#                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
+#                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
+#                   [--heater-impulse TEMP DURATION CYCLE] [--rain-dry FREQ]
 #
 # options:
 #   -h, --help            show this help message and exit
@@ -20,9 +22,24 @@
 #                         software )
 #   -k, --sky-model K1 K2 K3 K4 K5 K6 K7
 #                         Sky temperature correction coefficients, as in Lunatico's software (
-#                         default: 43 50 20 30 80 0 0 )
+#                         default: 33 0 0 0 0 0 0 )
 #
-
+# rain sensor heater:
+#   Control the rain sensor heater as Lunatico's software does ( RainSensorHeaterAlgorithm.pdf ).
+#   Off unless --heater is given.
+#
+#   --heater              Control the rain sensor heater
+#   --heater-low TEMP DELTA
+#                         Below ambient TEMP, keep the sensor at TEMP + DELTA ( default: 0 6 )
+#   --heater-high TEMP DELTA
+#                         Above ambient TEMP, keep the sensor at ambient + DELTA; in between, DELTA
+#                         is interpolated ( default: 20 4 )
+#   --heater-min PERCENT  Minimum heater power, 10 to 20 for stable behavior ( default: 10 )
+#   --heater-impulse TEMP DURATION CYCLE
+#                         After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
+#                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
+#   --rain-dry FREQ       Rain frequency above which the sensor is dry ( default: 3200 )
+#
 
 OPTS='-b localhost -i 15 -e 1222 -r -t cloudwatcher/allsky'
 

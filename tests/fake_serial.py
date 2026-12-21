@@ -40,6 +40,7 @@ class FakeSerial: # pylint: disable=too-many-instance-attributes
         self.chunk = None       # deliver at most this many bytes per poll
         self.is_open = True
         self.dead = False       # nothing replies
+        self.pwm = 0            # heater power, set with P, read with Q!
 
     @property
     def in_waiting(self):
@@ -73,7 +74,10 @@ class FakeSerial: # pylint: disable=too-many-instance-attributes
             self.buf += self.raw[key]
             return len(data)
         if data.startswith(b"P"):
-            reply = [blk("!Q       " + data[1:5].decode())]
+            self.pwm = int(data[1:5])
+            reply = [blk(f"!Q  {self.pwm:>11}")]
+        elif key == b"Q!" and key not in self.responses:
+            reply = [blk(f"!Q  {self.pwm:>11}")]
         else:
             reply = self.responses.get(key, [])
         self.buf += b"".join(reply) + HANDSHAKE

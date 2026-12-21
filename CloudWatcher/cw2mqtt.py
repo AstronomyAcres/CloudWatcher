@@ -17,6 +17,7 @@ import numbers
 import signal
 import sys
 import time
+from typing import Optional
 import CloudWatcher as cf
 
 list_limits = { 'cloud': 21, 'wind': 25 }
@@ -32,11 +33,12 @@ MAX_TIMEOUTS = 2
 SKIP_CYCLES = 20
 
 # Sky temperature correction coefficients K1..K7 ( see README ); -k overrides
-DEFAULT_SKY_MODEL = cf.SkyTemperatureModel(43, 50, 20, 30, 80, 0, 0)
+# Lunatico's default: a linear correction
+DEFAULT_SKY_MODEL = cf.SkyTemperatureModel(33, 0, 0, 0, 0, 0, 0)
 
 def signal_handler(signum, frame): # pylint: disable=unused-argument
-    """Exit cleanly on SIGINT"""
-    print('SIGINT received.  Terminating.', flush=True)
+    """Exit cleanly on SIGINT / SIGTERM ( lets Bridge.run clean up )"""
+    print(f'{signal.Signals(signum).name} received.  Terminating.', flush=True)
     sys.exit(0)
 
 def get_avg(mylist: list):
@@ -70,17 +72,21 @@ def is_reading(entry) -> bool:
 class Bridge: # pylint: disable=too-many-instance-attributes
     """Polls a CloudWatcher and publishes the readings"""
 
-    def __init__(self, cw, publish, interval: int = 15,
-                 sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL):
+    def __init__(self, cw, publish, interval: int = 15, # pylint: disable=too-many-arguments
+                 sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL,
+                 heater: Optional[cf.RainHeater] = None):
         """
         cw:        CloudWatcher instance
         publish:   callable(topic_key, payload_dict, retain_override=None)
         sky_model: sky temperature correction coefficients K1..K7
+        heater:    rain sensor heater control, or None to leave the heater alone
         """
         self.cw = cw
         self.publish = publish
         self.interval = interval
         self.sky_model = sky_model
+        self.heater = heater
+        self.clock = time.monotonic     # seconds, for the heater control
         self.lists = {}
         self.cloud_list = []
         self.timeouts = {}      # command name -> consecutive timeouts
@@ -96,6 +102,13 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.cw.reset_serial_buffers()
         for getter in (self.cw.get_serial, self.cw.get_version, self.cw.get_constants):
             self.send(getter(), retain=True)
+        if self.heater:
+            # carry on from the device's current heater power
+            pwm = self.cw.get_pwm().get('pwm')
+            if is_reading(pwm):
+                self.heater.power = self.heater.clamp(pwm["value"])
+            print(f"Rain heater control on: {self.heater.config}, "
+                  f"starting at {self.heater.power:.1f} %", flush=True)
 
     def poll(self) -> dict:
         """Read every sensor 5 times; returns the latest reading of each key"""
@@ -164,20 +177,51 @@ class Bridge: # pylint: disable=too-many-instance-attributes
 
         self.update_clouds(last, now)
         self.update_dewpoint(last, now)
+        self.update_heater(last, now)
         self.send({ 'status': last })
         return last
+
+    def ambient(self, last: dict) -> Optional[float]:
+        """Averaged ambient of this cycle: RH sensor, else IR sensor temperature"""
+        if 'hum_temp' in last:
+            return last['hum_temp']['value']
+        if 'ambir' in last:
+            return last['ambir']['value']
+        if self.cw.ambient_temp > -999:
+            return self.cw.ambient_temp
+        return None
+
+    def update_heater(self, last: dict, now: int):
+        """Run one step of the rain sensor heater control and set the heater power"""
+        if not self.heater:
+            return
+        power = self.heater.update(
+            self.ambient(last),
+            last['rain_temp']['value'] if 'rain_temp' in last else None,
+            last['rain_freq']['value'] if 'rain_freq' in last else None,
+            self.clock())
+        reply = self.cw.set_pwm(round(power * 1023 / 100))
+        status = self.heater.status()
+        status['heater']['epoch'] = now
+        status['heater']['pwm'] = reply['pwm']['raw'] if is_reading(reply.get('pwm')) else None
+        last.update(status)
+        self.send(status)
+
+    def stop_heater(self):
+        """Leave the heater at its minimum power, e.g. when exiting"""
+        if not self.heater:
+            return
+        try:
+            self.cw.set_pwm(round(self.heater.config.min_power * 1023 / 100))
+        except Exception as exc: # pylint: disable=broad-exception-caught
+            print(f"Could not set the rain heater to its minimum: {exc}", flush=True)
 
     def update_clouds(self, last: dict, now: int):
         """Corrected sky temperature, averaged over recent cycles"""
         if 'skyir' in last:
-            # Averaged ambient of this cycle: RH sensor, else IR sensor temperature
-            if 'hum_temp' in last:
-                ambient = last['hum_temp']['value']
-            elif 'ambir' in last:
-                ambient = last['ambir']['value']
-            else:
-                ambient = self.cw.ambient_temp
-            sky = self.cw.get_adjusted_sky(last['skyir']['value'], ambient, self.sky_model)
+            ambient = self.ambient(last)
+            sky = None if ambient is None else \
+                self.cw.get_adjusted_sky(last['skyir']['value'], ambient, self.sky_model)
             if sky is not None:
                 self.cloud_list.append(sky)
             else:
@@ -212,11 +256,15 @@ class Bridge: # pylint: disable=too-many-instance-attributes
 
     def run(self):
         """Poll forever"""
-        self.startup()
-        while True:
-            started = time.time()
-            self.cycle()
-            time.sleep(max(self.interval - ( time.time() - started ), 0))
+        try:
+            self.startup()
+            while True:
+                started = time.time()
+                self.cycle()
+                time.sleep(max(self.interval - ( time.time() - started ), 0))
+        finally:
+            # also on SIGINT / SIGTERM: do not leave the heater at e.g. 100 %
+            self.stop_heater()
 
 
 def make_mqtt_publisher(broker: str, topic: str, retain: bool, port: int = 1883):
@@ -283,9 +331,59 @@ def main(argv=None):
                         metavar=("K1", "K2", "K3", "K4", "K5", "K6", "K7"),
                         help="Sky temperature correction coefficients, as in Lunatico's "
                              "software ( default: " + " ".join(map(str, default_k)) + " )")
+    heater = parser.add_argument_group(
+        "rain sensor heater", "Control the rain sensor heater as Lunatico's software does "
+        "( RainSensorHeaterAlgorithm.pdf ). Off unless --heater is given.")
+    defaults = cf.RainHeaterConfig()
+
+    def shown(*values):
+        return "( default: " + " ".join(f"{v:g}" for v in values) + " )"
+    heater.add_argument("--heater", action="store_true", help="Control the rain sensor heater")
+    heater.add_argument("--heater-low", nargs=2, type=float, metavar=("TEMP", "DELTA"),
+                        default=[defaults.low_temp, defaults.low_delta],
+                        help="Below ambient TEMP, keep the sensor at TEMP + DELTA "
+                             + shown(defaults.low_temp, defaults.low_delta))
+    heater.add_argument("--heater-high", nargs=2, type=float, metavar=("TEMP", "DELTA"),
+                        default=[defaults.high_temp, defaults.high_delta],
+                        help="Above ambient TEMP, keep the sensor at ambient + DELTA; "
+                             "in between, DELTA is interpolated "
+                             + shown(defaults.high_temp, defaults.high_delta))
+    heater.add_argument("--heater-min", type=float, metavar="PERCENT",
+                        default=defaults.min_power,
+                        help="Minimum heater power, 10 to 20 for stable behavior "
+                             + shown(defaults.min_power))
+    heater.add_argument("--heater-impulse", nargs=3, type=float,
+                        metavar=("TEMP", "DURATION", "CYCLE"),
+                        default=[defaults.impulse_temp, defaults.impulse_duration,
+                                 defaults.impulse_cycle],
+                        help="After CYCLE seconds of wet / rain, heat the sensor to ambient + "
+                             "TEMP for DURATION seconds; any 0 disables it "
+                             + shown(defaults.impulse_temp, defaults.impulse_duration,
+                                     defaults.impulse_cycle))
+    heater.add_argument("--rain-dry", type=float, metavar="FREQ",
+                        default=defaults.dry_threshold,
+                        help="Rain frequency above which the sensor is dry "
+                             + shown(defaults.dry_threshold))
     args = parser.parse_args(argv)
 
+    heater_config = None
+    if args.heater:
+        if args.heater_high[0] <= args.heater_low[0]:
+            parser.error("--heater-high TEMP must be above --heater-low TEMP")
+        if not 0 <= args.heater_min <= 100:
+            parser.error("--heater-min must be between 0 and 100")
+        if min(args.heater_impulse) < 0:
+            parser.error("--heater-impulse values cannot be negative")
+        heater_config = cf.RainHeaterConfig(
+            low_temp=args.heater_low[0], low_delta=args.heater_low[1],
+            high_temp=args.heater_high[0], high_delta=args.heater_high[1],
+            min_power=args.heater_min,
+            impulse_temp=args.heater_impulse[0], impulse_duration=args.heater_impulse[1],
+            impulse_cycle=args.heater_impulse[2],
+            dry_threshold=args.rain_dry)
+
     signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
 
     if args.broker:
         publish = make_mqtt_publisher(args.broker, args.topic, args.retain)
@@ -297,7 +395,8 @@ def main(argv=None):
                          sky_quality_reference = args.sqm_reference)
     sky_model = cf.SkyTemperatureModel(*args.sky_model)
     print(f"Sky temperature model: {sky_model}", flush=True)
-    Bridge(cw, publish, args.interval, sky_model).run()
+    Bridge(cw, publish, args.interval, sky_model,
+           cf.RainHeater(heater_config) if heater_config else None).run()
 
 if __name__ == "__main__":
     main()

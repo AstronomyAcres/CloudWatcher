@@ -212,6 +212,73 @@ class SilentCommandTest(BridgeTestCase):
         self.assertEqual(bridge.skip, {})
 
 
+class HeaterBridgeTest(BridgeTestCase):
+    """Rain sensor heater control in the polling cycle"""
+
+    def heated_bridge(self, responses=None, pwm=0):
+        """Bridge with heater control on, device heater at pwm"""
+        bridge, rec = self.make_bridge(BASIC if responses is None else responses)
+        bridge.cw.serial.pwm = pwm
+        bridge.heater = cf.RainHeater()
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        return bridge, rec
+
+    def test_off_by_default(self):
+        bridge, rec = self.make_bridge(BASIC)
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        self.cycles(bridge, 2)
+        self.assertFalse([c for c in bridge.cw.serial.written if c[:1] in (b"P", b"Q")])
+        self.assertNotIn('heater', rec.keys())
+
+    def test_sets_heater_each_cycle(self):
+        bridge, rec = self.heated_bridge()
+        bridge.clock = iter(range(0, 1000, 10)).__next__     # 10 s per cycle
+        status = self.cycles(bridge)
+        # ambient 12 ( IR sensor ) -> target 16.8; rain sensor 16.3: 0.5 low -> +1 %
+        self.assertEqual(status['heater']['target'], 16.8)
+        self.assertEqual(rec.last('heater')['value'], 11.0)
+        self.assertEqual(rec.last('heater')['mode'], 'normal')
+        self.assertEqual(bridge.cw.serial.written[-1], b"P0113!")     # 11 % of 1023
+        self.assertEqual(rec.last('heater')['pwm'], 113)
+        self.cycles(bridge)
+        self.assertEqual(bridge.cw.serial.pwm, round(12 * 1023 / 100))
+
+    def test_starts_from_device_power(self):
+        bridge, _ = self.heated_bridge(pwm=512)
+        self.assertAlmostEqual(bridge.heater.power, 512 * 100 / 1023, places=1)
+
+    def test_no_rain_sensor_reading_gives_minimum(self):
+        responses = dict(BASIC)
+        responses[b"C!"] = BASIC[b"C!"][:2]          # no !5 block
+        bridge, rec = self.heated_bridge(responses, pwm=900)
+        self.cycles(bridge)
+        self.assertEqual(rec.last('heater')['mode'], 'no_data')
+        self.assertEqual(bridge.cw.serial.pwm, round(10 * 1023 / 100))
+
+    def test_exit_leaves_heater_at_minimum(self):
+        bridge, _ = self.heated_bridge(pwm=900)
+        bridge.heater.power = 100
+
+        def interrupted(*args):
+            raise SystemExit(0)
+        with mock.patch.object(cw2mqtt.Bridge, "cycle", interrupted), \
+             redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            bridge.run()
+        self.assertEqual(bridge.cw.serial.written[-1], b"P0102!")     # 10 %
+
+    def test_exit_with_device_gone(self):
+        bridge, _ = self.heated_bridge()
+
+        def unplugged(*args):
+            raise OSError("device gone")
+        with mock.patch.object(bridge.cw, "set_pwm", unplugged), \
+             redirect_stdout(io.StringIO()) as out:
+            bridge.stop_heater()
+        self.assertIn("Could not set the rain heater", out.getvalue())
+
+
 class MainTest(unittest.TestCase):
     """Command line and MQTT setup"""
 
@@ -257,6 +324,35 @@ class MainTest(unittest.TestCase):
     def test_sky_model_needs_seven_values(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.run_main(["-k", "33", "0", "8"])
+
+    def test_heater_off_unless_asked(self):
+        self.assertIsNone(self.run_main([]).heater)
+
+    def test_heater_defaults(self):
+        heater = self.run_main(["--heater"]).heater
+        self.assertEqual(heater.config, cf.RainHeaterConfig())
+
+    def test_heater_options(self):
+        heater = self.run_main([
+            "--heater", "--heater-low", "-5", "8", "--heater-high", "15", "3",
+            "--heater-min", "15", "--heater-impulse", "12", "90", "900",
+            "--rain-dry", "2900"]).heater
+        self.assertEqual(heater.config, cf.RainHeaterConfig(
+            low_temp=-5, low_delta=8, high_temp=15, high_delta=3, min_power=15,
+            impulse_temp=12, impulse_duration=90, impulse_cycle=900, dry_threshold=2900))
+
+    def test_heater_option_errors(self):
+        for argv in (["--heater-high", "0", "4"], ["--heater-min", "120"],
+                     ["--heater-impulse", "10", "-60", "600"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), \
+                 self.assertRaises(SystemExit):
+                self.run_main(["--heater"] + argv)
+
+    def test_sigterm_handled(self):
+        with mock.patch.object(cw2mqtt.signal, "signal") as handlers:
+            self.run_main([])
+        self.assertIn(mock.call(cw2mqtt.signal.SIGTERM, cw2mqtt.signal_handler),
+                      handlers.call_args_list)
 
     def test_mqtt_publisher_runs_network_loop(self):
         import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel

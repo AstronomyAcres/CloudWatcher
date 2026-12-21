@@ -17,7 +17,9 @@ the CloudWatcher device may be responsible for the safety of your
 ## Syntax Help:
 ```
 usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
-                  [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7]
+                  [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
+                  [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
+                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry FREQ]
 
 options:
   -h, --help            show this help message and exit
@@ -37,7 +39,23 @@ options:
                         software )
   -k, --sky-model K1 K2 K3 K4 K5 K6 K7
                         Sky temperature correction coefficients, as in Lunatico's software (
-                        default: 43 50 20 30 80 0 0 )
+                        default: 33 0 0 0 0 0 0 )
+
+rain sensor heater:
+  Control the rain sensor heater as Lunatico's software does ( RainSensorHeaterAlgorithm.pdf ).
+  Off unless --heater is given.
+
+  --heater              Control the rain sensor heater
+  --heater-low TEMP DELTA
+                        Below ambient TEMP, keep the sensor at TEMP + DELTA ( default: 0 6 )
+  --heater-high TEMP DELTA
+                        Above ambient TEMP, keep the sensor at ambient + DELTA; in between, DELTA
+                        is interpolated ( default: 20 4 )
+  --heater-min PERCENT  Minimum heater power, 10 to 20 for stable behavior ( default: 10 )
+  --heater-impulse TEMP DURATION CYCLE
+                        After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
+                        DURATION seconds; any 0 disables it ( default: 10 60 600 )
+  --rain-dry FREQ       Rain frequency above which the sensor is dry ( default: 3200 )
 ```
 
 Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less
@@ -52,11 +70,11 @@ temperature, using Lunatico's model ( CloudWatcher manual, appendices 6 and
 OPTS='-b localhost -k 33 0 8 100 100 0 0 ...'
 ```
 
-| Coefficients            | Notes                                                    |
-|-------------------------|----------------------------------------------------------|
-| `33 0 0 0 0 0 0`        | Lunatico's default: a linear correction                  |
-| `33 0 8 100 100 0 0`    | Lunatico's suggestion, more correction above 30 degC     |
-| `100 0 0 0 0 0 0`       | no model: sky temperature minus ambient temperature      |
+| Coefficients          | Notes                                                    |
+|-----------------------|----------------------------------------------------------|
+| `33 0 0 0 0 0 0`      | Lunatico's default, a linear correction ( the default )  |
+| `33 0 8 100 100 0 0`  | Lunatico's suggestion, more correction above 30 degC     |
+| `100 0 0 0 0 0 0`     | no model: sky temperature minus ambient temperature      |
 
 To tune it, follow the clouds value through a clear day: it should stay
 level as the ambient temperature changes. If it drifts down as it gets
@@ -64,6 +82,47 @@ warmer, the correction must be increased: raise K1 a little if this happens
 below 25 degC, adjust K3..K5 if above 30 degC. If it is level but too low,
 adjust K2: a smaller K2 shifts the correction upwards ( negative values are
 allowed ).
+
+## Rain sensor heater:
+The CloudWatcher only exposes the rain sensor heater power; keeping the
+sensor dry is up to the host software. With `--heater`, cw2mqtt does this as
+Lunatico's software does ( see [RainSensorHeaterAlgorithm.pdf](https://lunaticoastro.com/aagcw/TechInfo/RainSensorHeaterAlgorithm.pdf) ),
+and publishes the power, target temperature and mode to `<topic>/heater`.
+Without `--heater`, the heater is left alone.
+
+Each cycle the sensor's target temperature is set from the ambient
+temperature, and the heater power is stepped towards it, never below
+`--heater-min`:
+
+| Ambient temperature              | Rain sensor target         |
+|----------------------------------|----------------------------|
+| below `--heater-low` TEMP        | low TEMP + low DELTA       |
+| between low and high TEMP        | ambient + DELTA, DELTA interpolated from low to high |
+| above `--heater-high` TEMP       | ambient + high DELTA       |
+
+When the sensor stays wet ( rain frequency at or below `--rain-dry` ) for
+CYCLE seconds, a heat impulse dries it: 100 % until it reaches ambient +
+TEMP, then held there for DURATION seconds ( `--heater-impulse TEMP DURATION
+CYCLE` ). The defaults are the example of Lunatico's document:
+```
+--heater-low 0 6 --heater-high 20 4 --heater-min 10 --heater-impulse 10 60 600 --rain-dry 3200
+```
+
+Where that document is open to interpretation, cw2mqtt:
+- keeps the sensor at low TEMP + low DELTA below low TEMP ( the same as
+  "DELTA" in the document's example, where low TEMP is 0 ),
+- changes the power by percentage points of full power, scaled from the
+  document's 10 second cycle to the actual time between cycles,
+- treats a sensor too warm and too cold alike, by the size of the difference.
+
+For safety it also:
+- uses the minimum power while the ambient or rain sensor temperature is
+  unknown,
+- ends an impulse that has not reached its temperature after CYCLE seconds,
+- sets the minimum power when it stops ( SIGINT / SIGTERM ).
+
+If cw2mqtt stops without that, the heater stays at its last power until the
+device's own auto-shutdown applies its stored heater power.
 
 ## Installation:
 ```
