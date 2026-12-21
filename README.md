@@ -60,14 +60,15 @@ rain sensor heater:
 
 rain sensor:
   The rain condition ( dry / wet / rain / unknown ) is published as rain_state, from the rain
-  sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor; a Hydreon
-  sensor needs --rain-dry and --rain-wet from a calibration ( see README ).
+  sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor, except
+  --rain-dry ( Lunatico: 3200 ); a Hydreon sensor needs --rain-dry and --rain-wet from a
+  calibration ( see README ).
 
   --rain-sensor {capacitive,hydreon}
                         Rain sensor type: the standard capacitive one, or a Hydreon optical sensor
                         ( no heater, no rain sensor temperature ) ( default: capacitive )
   --rain-dry MVOLT      At or above this the sensor is dry; also the heater's dry limit ( default:
-                        3200 )
+                        3072 )
   --rain-wet MVOLT      At or above this, and below --rain-dry, wet; below it, rain ( default:
                         2800 )
   --rain-unknown MVOLT  Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
@@ -118,16 +119,19 @@ software:
 
 | Condition | Rain sensor value ( default limits )          | Option           |
 |-----------|-----------------------------------------------|------------------|
-| `dry`     | at or above `--rain-dry` ( 3200 )             | `--rain-dry`     |
+| `dry`     | at or above `--rain-dry` ( 3072 )             | `--rain-dry`     |
 | `wet`     | from `--rain-wet` ( 2800 ) up to `--rain-dry` | `--rain-wet`     |
 | `rain`    | from `--rain-unknown` ( 40 ) up to `--rain-wet` | `--rain-unknown` |
 | `unknown` | below `--rain-unknown`, or above 8000: a sensor error |          |
 
-The defaults are Lunatico's for the standard capacitive sensor. The
+The defaults are Lunatico's for the standard capacitive sensor, except the
+dry limit: Lunatico uses 3200, but the sensor reads in steps of 128 ( 3200,
+3072, 2944, ... ) and some stay at 3072 for hours when dry, which 3200 would
+call `wet`. For Lunatico's limit, use `--rain-dry 3200`. The
 condition comes from the median of the cycle's readings ( `mvolt` is that
 reading ), not their average: a change shows within a cycle, without a
 passing `wet` in between, and a single odd reading does not flip it ( a dry
-capacitive sensor jitters between 3199 and 3200 ).
+capacitive sensor may jitter, e.g. between 3199 and 3200 ).
 
 ### Hydreon optical rain sensor:
 A CloudWatcher adapted for a Hydreon sensor ( RG-9, RG-15 ) reads it on the
@@ -173,7 +177,7 @@ CYCLE seconds, a heat impulse dries it: 100 % until it reaches ambient +
 TEMP, then held there for DURATION seconds ( `--heater-impulse TEMP DURATION
 CYCLE` ). The defaults are the example of Lunatico's document:
 ```
---heater-low 0 6 --heater-high 20 4 --heater-min 10 --heater-impulse 10 60 600 --rain-dry 3200
+--heater-low 0 6 --heater-high 20 4 --heater-min 10 --heater-impulse 10 60 600 --rain-dry 3072
 ```
 
 Where that document is open to interpretation, cw2mqtt:
@@ -257,6 +261,11 @@ systemctl status cloudwatcher@ttyUSB0
   - Note: Again, use the correct port, in place of `ttyUSB0`
 
 
+
+## Upgrading from 1.4:
+The default `--rain-dry` is now 3072 ( was Lunatico's 3200 ), for the rain
+condition and the heater: a sensor reading 3072 is now `dry`, not `wet`. To
+keep 3200, add `--rain-dry 3200` to `OPTS` in `/etc/default/cloudwatcher`.
 
 ## Upgrading from 1.3:
 - A new reading, `<topic>/rain_state` ( and `rain_state` in `status` ): dry /

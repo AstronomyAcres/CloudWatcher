@@ -695,6 +695,10 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         return round(t_s - t_d, 2)
 
 
+# Rain sensor value at or above this is dry. Lunatico's software uses 3200, but
+# capacitive sensors read in steps of 128 and some stay at 3072 for hours when dry
+RAIN_DRY_LIMIT = 3072
+
 @dataclass
 class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
     """
@@ -709,7 +713,7 @@ class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
     impulse_temp: float = 10        # heat impulse: ambient + impulse_temp ( degC ) ...
     impulse_duration: float = 60    # ... held for this many seconds ...
     impulse_cycle: float = 600      # ... after this many seconds of wet / rain
-    dry_threshold: float = 3200     # rain sensor mV at or above this is dry
+    dry_threshold: float = RAIN_DRY_LIMIT  # rain sensor mV at or above this is dry
     unknown_below: float = 40       # ... below this ( or above 8000 ) unknown, not wet
 
     @property
@@ -749,11 +753,12 @@ RAIN_HYDREON = "hydreon"            # a Hydreon optical sensor ( RG-9 ... ), no 
 class RainLimits:
     """
     Rain condition limits on the rain sensor value, as in Lunatico's software
-    ( Limits tab ). Defaults are its capacitive sensor's: dry at 3200 and above,
-    wet from 2800, rain from 40, unknown below 40 or above 8000.
+    ( Limits tab ). Defaults are its capacitive sensor's, except dry: at 3072 and
+    above ( Lunatico: 3200, see RAIN_DRY_LIMIT ), wet from 2800, rain from 40, unknown
+    below 40 or above 8000.
     A Hydreon sensor needs limits from a calibration of its two readings.
     """
-    dry: float = 3200
+    dry: float = RAIN_DRY_LIMIT
     wet: float = 2800
     unknown_below: float = RAIN_UNKNOWN_BELOW
 
@@ -766,7 +771,7 @@ class RainLimits:
         """dry / wet / rain / unknown, for one rain sensor value"""
         if value is None or value < self.unknown_below or value > RAIN_UNKNOWN_ABOVE:
             return RAIN_UNKNOWN
-        # A dry sensor may read exactly the limit ( e.g. 3200 ): that is dry
+        # A dry sensor may read exactly the limit ( e.g. 3072 ): that is dry
         if value >= self.dry:
             return RAIN_DRY
         if value >= self.wet:
@@ -830,7 +835,7 @@ class RainHeater: # pylint: disable=too-many-instance-attributes
     def _track_wet(self, rain_mvolt: Optional[float], now: float):
         if rain_mvolt is None:
             return
-        # A dry sensor may read exactly the threshold ( e.g. 3200 ): that is dry
+        # A dry sensor may read exactly the threshold ( e.g. 3072 ): that is dry
         if (self.config.unknown_below <= rain_mvolt < self.config.dry_threshold
                 and rain_mvolt <= RAIN_UNKNOWN_ABOVE):
             if self.wet_since is None:

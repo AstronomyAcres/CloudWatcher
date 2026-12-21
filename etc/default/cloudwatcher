@@ -43,14 +43,15 @@
 #
 # rain sensor:
 #   The rain condition ( dry / wet / rain / unknown ) is published as rain_state, from the rain
-#   sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor; a Hydreon
-#   sensor needs --rain-dry and --rain-wet from a calibration ( see README ).
+#   sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor, except
+#   --rain-dry ( Lunatico: 3200 ); a Hydreon sensor needs --rain-dry and --rain-wet from a
+#   calibration ( see README ).
 #
 #   --rain-sensor {capacitive,hydreon}
 #                         Rain sensor type: the standard capacitive one, or a Hydreon optical sensor
 #                         ( no heater, no rain sensor temperature ) ( default: capacitive )
 #   --rain-dry MVOLT      At or above this the sensor is dry; also the heater's dry limit ( default:
-#                         3200 )
+#                         3072 )
 #   --rain-wet MVOLT      At or above this, and below --rain-dry, wet; below it, rain ( default:
 #                         2800 )
 #   --rain-unknown MVOLT  Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )

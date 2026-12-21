@@ -311,7 +311,8 @@ class DecodingTest(Sleepless):
 
     def test_rain_limits(self):
         limits = cf.RainLimits()
-        for value, condition in ((3200, "dry"), (3500, "dry"), (3199, "wet"), (2800, "wet"),
+        for value, condition in ((3200, "dry"), (3500, "dry"), (3072, "dry"), (3071, "wet"),
+                                 (2944, "wet"), (2800, "wet"),
                                  (2799, "rain"), (950, "rain"), (40, "rain"), (39, "unknown"),
                                  (0, "unknown"), (8000, "dry"), (8001, "unknown"),
                                  (None, "unknown")):

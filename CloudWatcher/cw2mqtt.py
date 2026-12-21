@@ -253,7 +253,7 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         Rain condition ( dry / wet / rain / unknown ), from the median of the
         cycle's rain sensor samples. Not their average: averaging across a change,
         e.g. of a two-level Hydreon sensor, would show a passing 'wet'. Not the
-        latest sample: a dry capacitive sensor jitters between 3199 and 3200,
+        latest sample: a dry capacitive sensor jitters, e.g. between 3199 and 3200,
         and a single glitch would flip the condition.
         """
         if self.rain_limits is None or 'rain_mvolt' not in last:
@@ -524,8 +524,8 @@ def build_parser() -> argparse.ArgumentParser:
     rain = parser.add_argument_group(
         "rain sensor", "The rain condition ( dry / wet / rain / unknown ) is published as "
         "rain_state, from the rain sensor voltage ( rain_mvolt ). Defaults are Lunatico's "
-        "for the capacitive sensor; a Hydreon sensor needs --rain-dry and --rain-wet from a "
-        "calibration ( see README ).")
+        "for the capacitive sensor, except --rain-dry ( Lunatico: 3200 ); a Hydreon sensor "
+        "needs --rain-dry and --rain-wet from a calibration ( see README ).")
     limits = cf.RainLimits()
     rain.add_argument("--rain-sensor", choices=[ cf.RAIN_CAPACITIVE, cf.RAIN_HYDREON ],
                       default=cf.RAIN_CAPACITIVE,
