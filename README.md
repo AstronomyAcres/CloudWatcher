@@ -1,5 +1,5 @@
-# CloudWatcher
-Python code for sending Lunatico CloudWatcher data over MQTT
+# cloudwatcher-serial2mqtt-py
+Python bridge from a Lunatico AAG CloudWatcher's serial port to MQTT, with Home Assistant discovery
 
 # Why?
 There are a couple of other CloudWatcher python libraries available. However,
