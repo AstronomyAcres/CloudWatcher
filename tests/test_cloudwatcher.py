@@ -244,6 +244,38 @@ class FramingTest(Sleepless):
         self.assertEqual(cw.errors, 1)
 
 
+class CommandFlowTest(Sleepless):
+    """z! is only sent when needed"""
+
+    def test_command_sent_alone(self):
+        cw = make_cw()
+        cw.get_sky_irtemp()
+        cw.get_values()
+        self.assertEqual(cw.serial.written, [b"S!", b"C!"])
+
+    def test_stale_input_discarded(self):
+        cw = make_cw()
+        cw.serial.buf = blk("!1       9999") + HANDSHAKE
+        self.assertEqual(cw.get_sky_irtemp()['skyir']['value'], -15.0)
+
+    def test_timeout_resets_device_and_keeps_error(self):
+        cw = make_cw()
+        cw.serial.silent.add(b"S!")
+        with mock.patch.object(cf, "REPLY_TIMEOUT", 0.01):
+            cw.get_sky_irtemp()
+        self.assertEqual(cw.serial.written, [b"S!", b"z!"])
+        self.assertEqual(cw.errors, 1)
+        cw.serial.silent.clear()
+        cw.get_sky_irtemp()
+        self.assertEqual(cw.errors, 0)
+
+    def test_reset_serial_buffers(self):
+        cw = make_cw()
+        cw.reset_serial_buffers()
+        self.assertEqual(cw.serial.written, [b"z!"])
+        self.assertEqual(cw.errors, 0)
+
+
 class DecodingTest(Sleepless):
     """Individual blocks"""
 

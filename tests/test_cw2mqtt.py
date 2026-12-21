@@ -96,6 +96,14 @@ class BasicUnitTest(BridgeTestCase):
             bridge.startup()
         self.assertIn('serial', rec.keys())
         self.assertTrue(all(c[2] is True for c in rec.calls))
+        self.assertEqual(bridge.cw.serial.written[0], b"z!")
+
+    def test_cycle_sends_no_resets(self):
+        bridge, _ = self.make_bridge(FULL)
+        self.cycles(bridge)
+        written = bridge.cw.serial.written
+        self.assertNotIn(b"z!", written)
+        self.assertEqual(len(written), 5 * len(cw2mqtt.POLLED))
 
 
 class FullUnitTest(BridgeTestCase):

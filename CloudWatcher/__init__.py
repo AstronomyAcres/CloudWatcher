@@ -224,7 +224,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                 self._merge(result, block)
             if clean:
                 if self.serial.in_waiting > 0:
-                    self.serial.flushInput()
+                    self.serial.reset_input_buffer()
                 break
             time.sleep(0.05)
 
@@ -513,71 +513,49 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
 
     def get_atm_temp(self):
         """Request the Atmospheric Temperature"""
-        self.reset_serial_buffers()
-        self.serial.write(b"q!")
-        return self.read_block()
+        return self._command(b"q!")
 
     def get_constants(self):
         """Request the Constants"""
-        self.reset_serial_buffers()
-        self.serial.write(b"M!")
-        return self.read_block()
+        return self._command(b"M!")
 
     def get_humidity(self):
         """Request the Humidity"""
-        self.reset_serial_buffers()
-        self.serial.write(b"h!")
-        return self.read_block()
+        return self._command(b"h!")
 
     def get_hum_temp(self):
         """Request the Humidity Sensor Temperature"""
-        self.reset_serial_buffers()
-        self.serial.write(b"t!")
-        return self.read_block()
+        return self._command(b"t!")
 
     def get_name(self):
         """Request the Name"""
-        self.reset_serial_buffers()
-        self.serial.write(b"A!")
-        return self.read_block()
+        return self._command(b"A!")
 
     def get_pressure(self):
         """Request the Atmospheric Pressure"""
-        self.reset_serial_buffers()
-        self.serial.write(b"p!")
-        return self.read_block()
+        return self._command(b"p!")
 
     def set_pwm(self,pwm):
         """Set the PWM duty cycle"""
         packet = "P"+("0000"+str(max(min(1023,pwm),0)))[-4:]+"!"
-        self.reset_serial_buffers()
-        self.serial.write(str.encode(packet,"ascii"))
         # The device answers with !Q and a handshake; consume it
-        return self.read_block()
+        return self._command(str.encode(packet,"ascii"))
 
     def get_pwm(self):
         """Request the PWM duty cycle"""
-        self.reset_serial_buffers()
-        self.serial.write(b"Q!")
-        return self.read_block()
+        return self._command(b"Q!")
 
     def get_rain_freq(self):
         """Request the Rain Frequency"""
-        self.reset_serial_buffers()
-        self.serial.write(b"E!")
-        return self.read_block()
+        return self._command(b"E!")
 
     def get_sensor_temp(self):
         """Request the sensor temperature"""
-        self.reset_serial_buffers()
-        self.serial.write(b"T!")
-        return self.read_block()
+        return self._command(b"T!")
 
     def get_serial(self):
         """Request the serial number"""
-        self.reset_serial_buffers()
-        self.serial.write(b"K!")
-        return self.read_block()
+        return self._command(b"K!")
 
     def set_shutdown(self, delay: int, state: int, heat_power: int):
         """
@@ -600,66 +578,62 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                 "Shutdown parameters encode a '!' byte (0x21); adjust the delay "
                 "or the heater power by one unit")
 
-        self.reset_serial_buffers()
-        self.serial.write(b"l" + payload + b" " * 8 + b"!")
-        return self.read_block()
+        return self._command(b"l" + payload + b" " * 8 + b"!")
 
     def get_shutdown(self):
         """Request the auto shutdown parameters"""
-        self.reset_serial_buffers()
-        self.serial.write(b"m!")
-        return self.read_block()
+        return self._command(b"m!")
 
     def get_sky_irtemp(self):
         """Request the IR Sky Temperature"""
-        self.reset_serial_buffers()
-        self.serial.write(b"S!")
-        return self.read_block()
+        return self._command(b"S!")
 
     def get_switch(self):
         """Request the switch state"""
-        self.reset_serial_buffers()
-        self.serial.write(b"F!")
-        return self.read_block()
+        return self._command(b"F!")
 
     def set_switch_close(self):
         """Set the switch to 'closed' state"""
-        self.reset_serial_buffers()
-        self.serial.write(b"H!")
-        return self.read_block()
+        return self._command(b"H!")
 
     def set_switch_open(self):
         """Set the switch to 'open' state"""
-        self.reset_serial_buffers()
-        self.serial.write(b"G!")
-        return self.read_block()
+        return self._command(b"G!")
 
     def get_values(self):
         """Request the values list"""
-        self.reset_serial_buffers()
-        self.serial.write(b"C!")
-        return self.read_block()
+        return self._command(b"C!")
 
     def get_version(self):
         """Request the Firmware Version"""
-        self.reset_serial_buffers()
-        self.serial.write(b"B!")
-        return self.read_block()
+        return self._command(b"B!")
 
     def get_wind_sensor(self):
         """Request if the Wind Sensor is present"""
-        self.reset_serial_buffers()
-        self.serial.write(b"v!")
-        return self.read_block()
+        return self._command(b"v!")
 
     def get_wind_speed(self):
         """Request the wind speed"""
-        self.reset_serial_buffers()
-        self.serial.write(b"V!")
-        return self.read_block()
+        return self._command(b"V!")
+
+    def _command(self, command: bytes) -> dict:
+        """
+        Send one command and read its reply. Stale input is discarded first.
+        When no handshake arrives, z! resets the device's RS232 buffer pointers
+        so the next command starts clean; self.errors still reports the failure.
+        """
+        self.serial.reset_input_buffer()
+        self.serial.write(command)
+        result = self.read_block()
+        if self.errors:
+            errors = self.errors
+            self.reset_serial_buffers()
+            self.errors = errors
+        return result
 
     def reset_serial_buffers(self):
-        """Reset the serial buffers in the CloudWatcher"""
+        """Reset the RS232 buffer pointers in the CloudWatcher ( z! )"""
+        self.serial.reset_input_buffer()
         self.serial.write(b"z!")
         self.read_block()
 

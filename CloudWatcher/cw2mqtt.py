@@ -93,7 +93,8 @@ class Bridge:
             self.publish(key, value, retain)
 
     def startup(self):
-        """Publish the static device information, always retained"""
+        """Reset the device's RS232 buffers, then publish its static information, retained"""
+        self.cw.reset_serial_buffers()
         for getter in (self.cw.get_serial, self.cw.get_version, self.cw.get_constants):
             self.send(getter(), retain=True)
 

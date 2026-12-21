@@ -57,7 +57,7 @@ class FakeSerial: # pylint: disable=too-many-instance-attributes
         out, self.buf = self.buf[:size], self.buf[size:]
         return out
 
-    def flushInput(self): # pylint: disable=invalid-name
+    def reset_input_buffer(self):
         """Drop pending input"""
         self.buf = b""
 
