@@ -362,7 +362,7 @@ def main(argv=None):
                                      defaults.impulse_cycle))
     heater.add_argument("--rain-dry", type=float, metavar="FREQ",
                         default=defaults.dry_threshold,
-                        help="Rain frequency above which the sensor is dry "
+                        help="Rain frequency at or above which the sensor is dry "
                              + shown(defaults.dry_threshold))
     args = parser.parse_args(argv)
 

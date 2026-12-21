@@ -38,7 +38,7 @@
 #   --heater-impulse TEMP DURATION CYCLE
 #                         After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
 #                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
-#   --rain-dry FREQ       Rain frequency above which the sensor is dry ( default: 3200 )
+#   --rain-dry FREQ       Rain frequency at or above which the sensor is dry ( default: 3200 )
 #
 
 OPTS='-b localhost -i 15 -e 1222 -r -t cloudwatcher/allsky'

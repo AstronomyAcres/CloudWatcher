@@ -133,6 +133,16 @@ class ImpulseTest(unittest.TestCase):
         self.run_wet(heater, 1000, start=520)
         self.assertEqual(heater.mode, cf.HEATER_NORMAL)
 
+    def test_threshold_reading_is_dry(self):
+        """A dry sensor can read exactly 3200; that must never start an impulse"""
+        heater = cf.RainHeater()
+        for now in range(0, 3001, 10):
+            heater.update(10, 15, 3200, now)
+        self.assertEqual(heater.mode, cf.HEATER_NORMAL)
+        self.assertIsNone(heater.wet_since)
+        heater.update(10, 15, 3199, 3010)
+        self.assertEqual(heater.wet_since, 3010)
+
     def test_rain_counts_as_wet(self):
         heater = cf.RainHeater()
         for now in range(0, 601, 10):

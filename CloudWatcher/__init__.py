@@ -683,7 +683,7 @@ class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
     impulse_temp: float = 10        # heat impulse: ambient + impulse_temp ( degC ) ...
     impulse_duration: float = 60    # ... held for this many seconds ...
     impulse_cycle: float = 600      # ... after this many seconds of wet / rain
-    dry_threshold: float = 3200     # rain frequency above this is dry
+    dry_threshold: float = 3200     # rain frequency at or above this is dry
 
     @property
     def impulse_enabled(self) -> bool:
@@ -756,7 +756,8 @@ class RainHeater: # pylint: disable=too-many-instance-attributes
     def _track_wet(self, rain_freq: Optional[float], now: float):
         if rain_freq is None:
             return
-        if RAIN_UNKNOWN_BELOW <= rain_freq <= self.config.dry_threshold:
+        # A dry sensor may read exactly the threshold ( e.g. 3200 ): that is dry
+        if RAIN_UNKNOWN_BELOW <= rain_freq < self.config.dry_threshold:
             if self.wet_since is None:
                 self.wet_since = now
         else:

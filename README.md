@@ -55,7 +55,7 @@ rain sensor heater:
   --heater-impulse TEMP DURATION CYCLE
                         After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
-  --rain-dry FREQ       Rain frequency above which the sensor is dry ( default: 3200 )
+  --rain-dry FREQ       Rain frequency at or above which the sensor is dry ( default: 3200 )
 ```
 
 Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less
@@ -100,7 +100,7 @@ temperature, and the heater power is stepped towards it, never below
 | between low and high TEMP        | ambient + DELTA, DELTA interpolated from low to high |
 | above `--heater-high` TEMP       | ambient + high DELTA       |
 
-When the sensor stays wet ( rain frequency at or below `--rain-dry` ) for
+When the sensor stays wet ( rain frequency below `--rain-dry` ) for
 CYCLE seconds, a heat impulse dries it: 100 % until it reaches ambient +
 TEMP, then held there for DURATION seconds ( `--heater-impulse TEMP DURATION
 CYCLE` ). The defaults are the example of Lunatico's document:
