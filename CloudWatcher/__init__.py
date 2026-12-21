@@ -1,6 +1,6 @@
 '''
 Packet processing functions for cw2mqtt
-See: https://github.com/AstronomyAcres/CloudWatcher
+See: https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py
 '''
 
 __version__ = "1.5.0"

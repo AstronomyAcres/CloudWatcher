@@ -237,8 +237,8 @@ sensor becomes unavailable when it has not reported for 5 update intervals
 
 ## Installation:
 ```
-git clone https://github.com/AstronomyAcres/CloudWatcher.git
-cd CloudWatcher
+git clone https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py.git
+cd cloudwatcher-serial2mqtt-py
 make install
 ```
 

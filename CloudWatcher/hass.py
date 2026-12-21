@@ -16,7 +16,7 @@ from CloudWatcher import __version__
 
 MANUFACTURER = "Lunatico Astro"
 MODEL = "AAG CloudWatcher"
-REPO = "https://github.com/AstronomyAcres/CloudWatcher"
+REPO = "https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py"
 
 HEATER_MODES = ("normal", "impulse", "impulse_hold", "no_data")
 RAIN_CONDITIONS = ("dry", "wet", "rain", "unknown")

@@ -9,7 +9,7 @@ setup(
     name='CloudWatcher',
     version=VERSION,
     description='CloudWatcher API to MQTT Publisher',
-    url='https://github.com/AstronomyAcres/CloudWatcher',
+    url='https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py',
     author='Michael J. Kidd',
     license='GPL-3.0',
     scripts=['CloudWatcher/cw2mqtt.py'],
