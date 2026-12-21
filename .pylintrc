@@ -1,0 +1,8 @@
+[MAIN]
+# The package name is public: CloudWatcher
+module-rgx=(CloudWatcher|[a-z_][a-z0-9_]*)$
+# process_X methods are named after the protocol's block letters (!R, !V, ...)
+method-rgx=(process_[A-Za-z0-9]+|[a-z_][a-z0-9_]{1,60})$
+
+[MESSAGES CONTROL]
+disable=too-many-public-methods

@@ -24,6 +24,13 @@ list_limits = { 'cloud': 21, 'wind': 25 }
 POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_freq', 'pressure', 'atm_temp',
            'sensor_temp', 'wind_speed', 'sky_irtemp' ]
 
+# A command that gets no reply this many times in a row, while other commands
+# do get replies, is skipped for SKIP_CYCLES cycles, so an absent sensor does
+# not cost 5 s per read. When nothing replies, the device is the problem and
+# nothing is skipped.
+MAX_TIMEOUTS = 2
+SKIP_CYCLES = 20
+
 CLOUD_MODEL = cf.SkyTemperatureModel(43, 50, 20, 30, 80, 0, 0)
 # Other models tried:
 #   cf.SkyTemperatureModel(30, 200, 6, 140, 100, 0, 0)
@@ -77,6 +84,8 @@ class Bridge:
         self.interval = interval
         self.lists = {}
         self.cloud_list = []
+        self.timeouts = {}      # command name -> consecutive timeouts
+        self.skip = {}          # command name -> cycles left to skip
 
     def send(self, resp: dict, retain=None):
         """Publish each entry of a response dict"""
@@ -91,9 +100,18 @@ class Bridge:
     def poll(self) -> dict:
         """Read every sensor 5 times; returns the latest reading of each key"""
         last = {}
+        replied = False
+        for name in list(self.skip):
+            self.skip[name] -= 1
+            if self.skip[name] <= 0:
+                del self.skip[name]
         for _ in range(5):
             for name in POLLED:
+                if name in self.skip or (replied and
+                                         self.timeouts.get(name, 0) >= MAX_TIMEOUTS):
+                    continue
                 temp = getattr(self.cw, 'get_' + name)()
+                replied = self.track_reply(name) or replied
                 if not isinstance(temp, dict):
                     print(f"Could not retrieve '{name}', got: {temp}", flush=True)
                     continue
@@ -104,7 +122,22 @@ class Bridge:
                     entry['epoch'] = math.floor(time.time())
                     last[k] = entry
                     self.lists.setdefault(k, []).append(entry['value'])
+        for name, count in self.timeouts.items():
+            if count >= MAX_TIMEOUTS and replied:
+                print(f"No reply to '{name}': skipping it for {SKIP_CYCLES} cycles",
+                      flush=True)
+                self.skip[name] = SKIP_CYCLES
+        for name in self.skip:
+            self.timeouts[name] = 0
         return last
+
+    def track_reply(self, name: str) -> bool:
+        """Count consecutive timeouts of a command; True when it got a reply"""
+        if self.cw.errors:
+            self.timeouts[name] = self.timeouts.get(name, 0) + 1
+            return False
+        self.timeouts[name] = 0
+        return True
 
     def cycle(self) -> dict:
         """One full read / average / publish cycle; returns the status dict"""
@@ -137,8 +170,14 @@ class Bridge:
     def update_clouds(self, last: dict, now: int):
         """Corrected sky temperature, averaged over recent cycles"""
         if 'skyir' in last:
-            sky = self.cw.get_adjusted_sky(last['skyir']['value'], self.cw.ambient_temp,
-                                           CLOUD_MODEL)
+            # Averaged ambient of this cycle: RH sensor, else IR sensor temperature
+            if 'hum_temp' in last:
+                ambient = last['hum_temp']['value']
+            elif 'ambir' in last:
+                ambient = last['ambir']['value']
+            else:
+                ambient = self.cw.ambient_temp
+            sky = self.cw.get_adjusted_sky(last['skyir']['value'], ambient, CLOUD_MODEL)
             if sky is not None:
                 self.cloud_list.append(sky)
             else:
@@ -234,6 +273,11 @@ def main(argv=None):
                         help="Comm port descriptor, e.g /dev/ttyUSB0 or COM1")
     parser.add_argument("-r", "--retain",   action = 'store_true', help="MQTT Retain?")
     parser.add_argument("-t", "--topic",    default = "cloudwatcher", help="MQTT topic prefix")
+    parser.add_argument("-a", "--anemometer", choices = [ "black", "gray" ], default = "black",
+                        help="Anemometer model ( default black; gray is the original model )")
+    parser.add_argument("-s", "--sqm-reference", default = 22, type=float,
+                        help="SQReference for the MPSAS light sensor ( default 22; "
+                             "Lunatico's default is 19.6 )")
     args = parser.parse_args(argv)
 
     signal.signal(signal.SIGINT, signal_handler)
@@ -243,7 +287,9 @@ def main(argv=None):
     else:
         publish = make_stdout_publisher(args.topic)
 
-    cw = cf.CloudWatcher(args.port, args.elevation)
+    cw = cf.CloudWatcher(args.port, args.elevation,
+                         wind_sensor = cf.WIND_GRAY if args.anemometer == "gray" else cf.WIND_BLACK,
+                         sky_quality_reference = args.sqm_reference)
     Bridge(cw, publish, args.interval).run()
 
 if __name__ == "__main__":

@@ -5,7 +5,8 @@ Description=CloudWatcher MQTT Publisher
 Type=simple
 WorkingDirectory=/usr/local/bin
 EnvironmentFile=-/etc/default/cloudwatcher
-ExecStart=python3 /usr/local/bin/cw2mqtt.py $OPTS -p /dev/%i
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /usr/local/bin/cw2mqtt.py $OPTS -p /dev/%i
 KillMode=process
 Restart=always
 RestartSec=1

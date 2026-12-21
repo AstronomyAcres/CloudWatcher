@@ -1,16 +1,18 @@
 """Tests for the CloudWatcher protocol library"""
+# pylint: disable=missing-function-docstring
 import math
 import unittest
 from unittest import mock
 
 import CloudWatcher as cf
-from tests.fake_serial import FakeSerial, BASIC, FULL, blk
+from tests.fake_serial import FakeSerial, BASIC, FULL, HANDSHAKE, blk
 
 
-def make_cw(responses=None, hasl=0):
+def make_cw(responses=None, hasl=0, **kwargs):
     """CloudWatcher on a fake port"""
+    kwargs.setdefault("startup_delay", 0)
     with mock.patch.object(cf.serial, "Serial", lambda **kw: FakeSerial(responses)):
-        return cf.CloudWatcher("/dev/fake", hasl)
+        return cf.CloudWatcher("/dev/fake", hasl, **kwargs)
 
 
 def spec_sky(t_s, t_a, k):
@@ -189,6 +191,107 @@ class CommandTest(Sleepless):
         self.assertEqual(cw.serial.written[-1], b"P0512!")
         self.assertEqual(res['pwm']['raw'], 512)
         self.assertEqual(cw.get_sky_irtemp()['skyir']['value'], -15.0)
+
+
+class FramingTest(Sleepless):
+    """read_block finds the block boundaries again after a lost or extra byte"""
+
+    def reply(self, data):
+        """CloudWatcher whose S! reply is exactly data"""
+        cw = make_cw()
+        cw.serial.raw[b"S!"] = data
+        return cw
+
+    def test_lost_byte(self):
+        broken = blk("!2       1200")[:-1]          # 14 bytes
+        cw = self.reply(broken + blk("!1      -1500") + HANDSHAKE)
+        self.assertEqual(cw.get_sky_irtemp(), {'skyir': mock.ANY})
+        self.assertEqual(cw.get_sky_irtemp()['skyir']['value'], -15.0)
+        self.assertEqual(cw.errors, 0)
+
+    def test_extra_bytes(self):
+        cw = self.reply(b"\x00\xff" + blk("!1      -1500") + b"x" + HANDSHAKE)
+        self.assertEqual(cw.get_sky_irtemp()['skyir']['value'], -15.0)
+        self.assertEqual(cw.errors, 0)
+
+    def test_reply_arriving_in_pieces(self):
+        cw = make_cw(FULL)
+        cw.serial.chunk = 4
+        self.assertEqual(cw.get_values()['zvolt']['raw'], 950)
+        self.assertEqual(cw.errors, 0)
+
+    def test_binary_block_with_bang_byte(self):
+        """Constants may contain 0x21; that is data, not a block start"""
+        cw = make_cw()
+        const = bytes([0x01, 0x21, 0x00, 0x00, 0x02, 0x30, 0x0d, 0x7a, 0x00, 0x0a, 0x00, 0x0a])
+        cw.serial.raw[b"M!"] = b"!M" + const + b" " + HANDSHAKE
+        cw.get_constants()
+        self.assertAlmostEqual(cw.analog_cache.zener_voltage, (256 + 0x21) / 100)
+        self.assertEqual(cw.constants.rain_beta, 0x0d7a)
+
+    def test_binary_block_with_high_bytes(self):
+        cw = make_cw()
+        cw.serial.raw[b"m!"] = b"!m" + bytes([0x80, 0x00, 1, 50]) + b" " * 9 + HANDSHAKE
+        res = cw.get_shutdown()
+        self.assertAlmostEqual(res['auto_shutdown_delay']['value'], 0x8000 * 1.1)
+        self.assertEqual(res['auto_shutdown_heater']['value'], 50)
+
+    def test_no_handshake_counts_error(self):
+        cw = make_cw()
+        cw.serial.silent.add(b"S!")
+        with mock.patch.object(cf, "REPLY_TIMEOUT", 0.01):
+            self.assertEqual(cw.get_sky_irtemp(), {})
+        self.assertEqual(cw.errors, 1)
+
+
+class DecodingTest(Sleepless):
+    """Individual blocks"""
+
+    def test_version_formats(self):
+        cw = make_cw()
+        self.assertEqual(cw.process_V(blk("!V        589"))['version']['value'], 5.89)
+        self.assertEqual(cw.process_V(blk("!V       5.89"))['version']['value'], 5.89)
+
+    def test_rain_frequency(self):
+        res = make_cw().process_R(blk("!R       3300"))['rain_freq']
+        self.assertEqual((res['value'], res['unit']), (3300, 'Hz'))
+
+    def test_anemometer_models(self):
+        block = blk("!w         10")
+        self.assertEqual(make_cw().process_w(block)['wind']['value'], 11.4)
+        gray = make_cw(wind_sensor=cf.WIND_GRAY)
+        self.assertEqual(gray.process_w(block)['wind']['value'], 10)
+        self.assertEqual(gray.process_w(blk("!w          0"))['wind']['value'], 0)
+
+    def test_new_light_sensor_hides_synthesized_ldr(self):
+        responses = dict(BASIC)
+        responses[b"C!"] = BASIC[b"C!"] + [blk("!8      25000")]
+        res = make_cw(responses).get_values()
+        self.assertNotIn('light', res)
+        self.assertIn('mpsas', res)
+
+    def test_sqm_reference(self):
+        block = blk("!8      25000")      # 2.5 * log10(10) = 2.5
+        self.assertEqual(make_cw(sky_quality_reference=19.6).process_8(block, 20)['mpsas']
+                         ['value'], round(19.6 - 2.5 - 0.042 + 0.00212 * 20, 1))
+
+
+class PortTest(unittest.TestCase):
+    """Opening the port"""
+
+    def test_startup_delay(self):
+        with mock.patch.object(cf.time, "sleep") as sleep:
+            make_cw(startup_delay=cf.STARTUP_DELAY)
+        sleep.assert_called_once_with(2.0)
+
+    def test_open_when_already_open(self):
+        cw = make_cw()
+        cw.open()
+        cw.close()
+        with mock.patch.object(cf.time, "sleep") as sleep:
+            cw.open()
+        self.assertTrue(cw.serial.is_open)
+        sleep.assert_called_once_with(2.0)
 
 
 if __name__ == "__main__":

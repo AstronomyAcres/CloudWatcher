@@ -17,20 +17,28 @@ the CloudWatcher device may be responsible for the safety of your
 ## Syntax Help:
 ```
 usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
+                  [-a {black,gray}] [-s SQM_REFERENCE]
 
 options:
   -h, --help            show this help message and exit
-  -b BROKER, --broker BROKER
-                        MQTT Broker to publish to ( none: print to stdout )
-  -e ELEVATION, --elevation ELEVATION
-                        Elevation above Sea Level in Meters ( for relative atmospheric pressure calculation )
-  -i INTERVAL, --interval INTERVAL
+  -b, --broker BROKER   MQTT Broker to publish to ( none: print to stdout )
+  -e, --elevation ELEVATION
+                        Elevation above Sea Level in Meters ( for relative atmospheric pressure
+                        calculation )
+  -i, --interval INTERVAL
                         MQTT update interval ( default 15 second )
-  -p PORT, --port PORT  Comm port descriptor, e.g /dev/ttyUSB0 or COM1
+  -p, --port PORT       Comm port descriptor, e.g /dev/ttyUSB0 or COM1
   -r, --retain          MQTT Retain?
-  -t TOPIC, --topic TOPIC
-                        MQTT topic prefix
+  -t, --topic TOPIC     MQTT topic prefix
+  -a, --anemometer {black,gray}
+                        Anemometer model ( default black; gray is the original model )
+  -s, --sqm-reference SQM_REFERENCE
+                        SQReference for the MPSAS light sensor ( default 22; Lunatico's default is
+                        19.6 )
 ```
+
+Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less
+often, so they do not slow down every update.
 
 ## Installation:
 ```
@@ -41,6 +49,7 @@ make install
 
 ## Configuration:
 1. Edit `/etc/default/cloudwatcher` with your favorite editor
+  ( `make install` keeps this file once it exists )
 2. Set the `OPTS=` parameters, excluding the Port ( `-p` ) option
 3. Reload the SystemD daemon:
 ```
@@ -63,5 +72,5 @@ systemctl status cloudwatcher@ttyUSB0
 The tests use a simulated CloudWatcher on a fake serial port, so no hardware
 is needed:
 ```
-python3 -m unittest discover -s tests -t .
+make test
 ```

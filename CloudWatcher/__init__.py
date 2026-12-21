@@ -63,6 +63,17 @@ RH_TEMP_MAX = 80
 # Readings older than this (seconds) are not used as the ambient temperature.
 AMBIENT_MAX_AGE = 300
 
+BLOCK_SIZE = 15
+HANDSHAKE = b"\x21\x11"
+# Blocks whose content is binary, and may hold a '!' byte
+BINARY_BLOCKS = (b"M", b"m")
+# Wait after opening the port before sending (Rs232_Comms_v130, pocket CloudWatcher)
+STARTUP_DELAY = 2.0
+REPLY_TIMEOUT = 5.0
+
+WIND_BLACK = 1
+WIND_GRAY = 0
+
 def sgn(value: float) -> int:
     """VB-style Sgn(): -1, 0 or 1 (math.copysign never returns 0)"""
     if value > 0:
@@ -84,9 +95,19 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
     serial: serial.Serial
     has8: bool
 
-    def __init__(self, port: str, hasl: float):
-        """Initialize"""
+    def __init__(self, port: str, hasl: float, # pylint: disable=too-many-arguments
+                 startup_delay: float = STARTUP_DELAY, wind_sensor: int = WIND_BLACK,
+                 sky_quality_reference: float = 22):
+        """
+        port:                  serial port, e.g. /dev/ttyUSB0
+        hasl:                  height above sea level in meters
+        startup_delay:         seconds to wait after opening the port
+        wind_sensor:           WIND_BLACK (current anemometer) or WIND_GRAY (original)
+        sky_quality_reference: SQReference of the MPSAS light sensor
+                               ( Lunatico's default is 19.6 )
+        """
         self.errors = 0
+        self.wind_sensor = wind_sensor
         self.has8 = False
         self.hasl = hasl
         # (value, time.time()) of the last valid reading, or None
@@ -101,6 +122,8 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
             xonxoff = False,
             timeout = 2,
         )
+        if startup_delay > 0:
+            time.sleep(startup_delay)
         self.constants = CWConstants(
             abs_zero = 273.15,
             amb_pull_up_resistance = 9.9,
@@ -111,7 +134,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
             rain_beta = 3450.0,
             rain_pull_up_resistance = 1.0,
             rain_res_at_25 = 1.0,
-            sky_quality_refernce = 22,
+            sky_quality_refernce = sky_quality_reference,
         )
         self.analog_cache = CWAnalogCache(
             zener_voltage = 3.0,
@@ -149,50 +172,60 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         self.rh_temp = None
         return False
 
-    def open(self):
-        """Open the serial port"""
+    def open(self, startup_delay: float = STARTUP_DELAY):
+        """(Re)open the serial port, if it is closed"""
+        if self.serial.is_open:
+            return
         try:
             self.serial.open()
         except Exception as exc:
             raise CloudWatcherException("Fatal: cannot open port") from exc
+        if startup_delay > 0:
+            time.sleep(startup_delay)
         self.errors = 0
 
     def close(self):
         """Close the serial port"""
         self.serial.close()
 
-    def read_block(self) -> list:
+    def read_block(self) -> dict:
         """
-        Read block of 15 characters, waiting up to 5 seconds for handshake block
-        ( handshake begins with \x21\x11 ) which marks the end of the transmission
-        from the CloudWatcher
+        Read the reply to a command: blocks of 15 characters, up to the handshake
+        block ( begins with \x21\x11 ), which marks the end of the transmission.
+        Waits up to REPLY_TIMEOUT seconds. After a lost or extra byte, the block
+        boundaries are found again from the next '!'.
         """
         result = {}
-        max_wait = 5
-        start = time.time()
+        buf = b""
+        start = time.monotonic()
         clean = False
-        while abs(time.time() - start) < max_wait:
-            if self.serial.in_waiting >= 15:
-                block = self.serial.read(min([self.serial.in_waiting,15]))
-                if block[0:2] == b"\x21\x11":
-                    if self.serial.in_waiting > 0:
-                        self.serial.flushInput()
+        while time.monotonic() - start < REPLY_TIMEOUT:
+            waiting = self.serial.in_waiting
+            if waiting:
+                buf += self.serial.read(waiting)
+            while True:
+                bang = buf.find(b"!")
+                if bang < 0:
+                    buf = b""
+                    break
+                buf = buf[bang:]
+                if len(buf) < BLOCK_SIZE:
+                    break
+                block, rest = buf[:BLOCK_SIZE], buf[BLOCK_SIZE:]
+                if block[0:2] == HANDSHAKE:
                     clean = True
                     break
-                if block[0] == 33:
-                    try:
-                        res = self.process_block(block)
-                    except Exception:
-                        pass
-                    else:
-                        try:
-                            result.update(res)
-                        except Exception:
-                            try:
-                                for i in res:
-                                    result.update(i)
-                            except Exception:
-                                pass
+                inner = block.find(b"!", 1)
+                if inner > 0 and block[1:2] not in BINARY_BLOCKS:
+                    # a byte was lost: this "block" runs into the next one
+                    buf = buf[inner:]
+                    continue
+                buf = rest
+                self._merge(result, block)
+            if clean:
+                if self.serial.in_waiting > 0:
+                    self.serial.flushInput()
+                break
             time.sleep(0.05)
 
         if not clean:
@@ -200,23 +233,35 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         else:
             self.errors = 0
 
+        # With the new light sensor, the LDR value is synthesized: ignore it
+        if 'mpsas' in result:
+            result.pop('light', None)
         return result
+
+    def _merge(self, result: dict, block: bytes):
+        """Decode one block into result, ignoring anything unexpected"""
+        try:
+            res = self.process_block(block)
+        except Exception: # pylint: disable=broad-exception-caught
+            return
+        if isinstance(res, dict):
+            result.update(res)
+        elif isinstance(res, list):
+            for i in res:
+                if isinstance(i, dict):
+                    result.update(i)
 
     def process_block(self, block: bytes) -> Dict[ str, float ]:
         """Process the block of 15 characters"""
         assert block[0] == 33
-        ret = str(block[1:3],'ascii').strip()
-        func = f"process_{ret}"
-        try:
-            method = getattr(self,func)
-        except Exception:
-            ret = str(block[1:2],'ascii').strip()
-            func = f"process_{ret}"
-            try:
-                method = getattr(self,func)
-            except Exception:
-                return { f"unknown_{ret}": f"{block}"}
-
+        # Binary blocks (M, m) may have non-ASCII bytes after the type letter
+        ret = block[1:3].decode('ascii', 'replace').strip()
+        method = getattr(self, f"process_{ret}", None)
+        if method is None:
+            ret = block[1:2].decode('ascii', 'replace').strip()
+            method = getattr(self, f"process_{ret}", None)
+        if method is None:
+            return { f"unknown_{ret}": f"{block}"}
         return method(block)
 
     def process_ntc(self, raw: int,pull_up: float,at25: float,beta: float) -> float:
@@ -248,9 +293,11 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                 self.constants.amb_pull_up_resistance,
                 self.constants.amb_res_at_25,
                 self.constants.amb_beta )
-        if val >= -40:
-            return { 'ntc_temp': { 'name': 'NTC Ambient Temp', 'raw': raw,
-                'value': val, 'unit': 'degC' } }
+        if val < -40:
+            # not fitted ( firmware 3.xx and later )
+            return None
+        return { 'ntc_temp': { 'name': 'NTC Ambient Temp', 'raw': raw,
+                               'value': val, 'unit': 'degC' } }
 
     def process_4(self, packet: bytes):
         """
@@ -258,11 +305,13 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         When the NEW light sensor is present (output !8), the old output is synthesized
         but should be ignored
         """
-        if not self.has8:
-            raw = int(str(packet[2:], "ascii").strip())
-            raw = min([max([raw,1]),1022])
-            return { 'light': { 'raw': raw, 'name': 'Ambient Light', 'value': round(self.constants.ldr_pull_up_resistance
-                                                / ( ( 1023 / raw ) - 1 ),1), 'unit': 'kOhm' } }
+        raw = int(str(packet[2:], "ascii").strip())
+        raw = min([max([raw,1]),1022])
+        if self.has8:
+            return None
+        return { 'light': { 'raw': raw, 'name': 'Ambient Light', 'unit': 'kOhm',
+                            'value': round(self.constants.ldr_pull_up_resistance
+                                           / ( ( 1023 / raw ) - 1 ), 1) } }
 
     def process_5(self, packet: bytes):
         """NTC Temperature of Rain Sensor"""
@@ -354,11 +403,11 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         if raw[3] > 98:
             self.auto_shutdown.heat = 10
         return [
-            { "auto_shutdown_dealy": { "name": "Auto Shutdown Delay",
+            { "auto_shutdown_delay": { "name": "Auto Shutdown Delay",
                                       "value": self.auto_shutdown.delay, "unit": "seconds" }},
             { "auto_shutdown_switch": { "name": "Auto Shutdown Switch State",
                                        "value": self.auto_shutdown.switch }},
-            { "auto_shutodwn_heater": { "name": "Auto Shutdown Rain Heat Level",
+            { "auto_shutdown_heater": { "name": "Auto Shutdown Rain Heat Level",
                                        "value": self.auto_shutdown.heat, "unit": "%" }}
         ]
 
@@ -393,9 +442,12 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                              'value': round( raw / 100, 1 ), 'unit': 'degC' } }
 
     def process_R(self, packet: bytes):
-        """Rain Frequence Counter"""
+        """
+        Rain sensor frequency: the actual frequency read, 0 .. ~6000
+        ( Rs232_Comms_v130 errata ). Dry is high, rain is low.
+        """
         raw = int(str(packet[2:],"ascii").strip())
-        return { 'rain_freq': { 'value': raw, 'name': 'Rain Sensor Voltage', 'unit': 'mV' } }
+        return { 'rain_freq': { 'value': raw, 'name': 'Rain Sensor Frequency', 'unit': 'Hz' } }
 
     def process_t(self, packet: bytes):
         """Temperature of Relative Humidity sensor"""
@@ -420,8 +472,9 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                               'value': round( val, 1 ), 'unit': 'degC' } }
 
     def process_V(self, packet: bytes):
-        """Firmware Version Number"""
-        raw = int(str(packet[2:14],"ascii").strip())/100
+        """Firmware Version Number, sent as e.g. "5.89" or "589" """
+        text = str(packet[2:],"ascii").strip()
+        raw = float(text) if "." in text else int(text) / 100
         return { 'version': { 'name': 'FW Version', 'value': raw } }
 
     def process_v(self, packet: bytes):
@@ -429,17 +482,19 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         raw = int(str(packet[2:],"ascii").strip())
         return { "windpresent": { 'name': 'Wind Sensor Present?', 'value': raw } }
 
-    def process_w(self, packet: bytes, sensor: int = 1):
+    def process_w(self, packet: bytes, sensor: Optional[int] = None):
         """
         Wind Speed
-        sensor:
-          0 = grey model ( discontinued )
-          1 = black model
+        sensor ( default: self.wind_sensor ):
+          WIND_GRAY  = 0 = gray model ( discontinued ), speed as reported
+          WIND_BLACK = 1 = black model
         """
         raw = int(str(packet[2:],"ascii").strip())
         wind = raw
+        if sensor is None:
+            sensor = self.wind_sensor
 
-        if sensor==1:
+        if sensor == WIND_BLACK:
             if wind != 0:
                 wind = wind * 0.84 + 3
 

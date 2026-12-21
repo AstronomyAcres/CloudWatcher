@@ -1,4 +1,5 @@
 """Tests for the MQTT bridge"""
+# pylint: disable=missing-function-docstring
 import io
 import json
 import unittest
@@ -161,6 +162,42 @@ class RobustnessTest(BridgeTestCase):
         self.assertNotIn('clouds', rec.keys())
 
 
+class SilentCommandTest(BridgeTestCase):
+    """Commands that get no reply at all"""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(cf, "REPLY_TIMEOUT", 0.01)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_absent_sensor_skipped(self):
+        bridge, _ = self.make_bridge(FULL)
+        bridge.cw.serial.silent.add(b"p!")
+        self.cycles(bridge)
+        sent = bridge.cw.serial.written
+        self.assertEqual(sent.count(b"p!"), cw2mqtt.MAX_TIMEOUTS)
+        before = sent.count(b"p!")
+        self.cycles(bridge, 3)
+        self.assertEqual(sent.count(b"p!"), before)
+        self.assertEqual(sent.count(b"S!"), 20)
+
+    def test_absent_sensor_retried(self):
+        bridge, _ = self.make_bridge(FULL)
+        bridge.cw.serial.silent.add(b"p!")
+        self.cycles(bridge)
+        bridge.cw.serial.silent.clear()
+        bridge.cw.serial.responses[b"p!"] = [blk("!p      16000")]
+        status = self.cycles(bridge, cw2mqtt.SKIP_CYCLES + 1)
+        self.assertIn('abspress', status)
+
+    def test_silent_device_skips_nothing(self):
+        bridge, _ = self.make_bridge(FULL)
+        bridge.cw.serial.dead = True
+        self.cycles(bridge, 2)
+        self.assertEqual(bridge.skip, {})
+
+
 class MainTest(unittest.TestCase):
     """Command line and MQTT setup"""
 
@@ -174,6 +211,13 @@ class MainTest(unittest.TestCase):
                 cw2mqtt.main(["-p", "/dev/fake", "-t", "cw"])
         mqtt_pub.assert_not_called()
         self.assertIn('cw/serial {"name": "Serial Number", "value": "1234"}', out.getvalue())
+
+    def test_sensor_options(self):
+        with mock.patch.object(cf, "CloudWatcher") as ctor, \
+             mock.patch.object(cw2mqtt.Bridge, "run", lambda self: None):
+            cw2mqtt.main(["-p", "/dev/fake", "-a", "gray", "-s", "19.6", "-e", "1222"])
+        ctor.assert_called_once_with("/dev/fake", 1222, wind_sensor=cf.WIND_GRAY,
+                                     sky_quality_reference=19.6)
 
     def test_mqtt_publisher_runs_network_loop(self):
         import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel

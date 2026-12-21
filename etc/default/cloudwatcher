@@ -1,5 +1,6 @@
 # $ ./cw2mqtt.py --help
 # usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
+#                   [-a {black,gray}] [-s SQM_REFERENCE]
 # 
 # options:
 #   -h, --help            show this help message and exit
@@ -14,6 +15,11 @@
 #   -r, --retain          MQTT Retain?
 #   -t TOPIC, --topic TOPIC
 #                         MQTT topic prefix
+#   -a, --anemometer {black,gray}
+#                         Anemometer model ( default black; gray is the original model )
+#   -s, --sqm-reference SQM_REFERENCE
+#                         SQReference for the MPSAS light sensor ( default 22; Lunatico's
+#                         default is 19.6 )
 #
 
 

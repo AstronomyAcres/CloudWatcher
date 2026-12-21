@@ -28,18 +28,29 @@ FULL.update({
 })
 
 
-class FakeSerial:
+class FakeSerial: # pylint: disable=too-many-instance-attributes
     """Answers each command with its blocks and a handshake"""
 
     def __init__(self, responses=None, **kwargs): # pylint: disable=unused-argument
         self.responses = dict(responses if responses is not None else BASIC)
         self.buf = b""
         self.written = []
+        self.silent = set()     # commands that get no reply at all
+        self.raw = {}           # command -> exact bytes to send instead
+        self.chunk = None       # deliver at most this many bytes per poll
+        self.is_open = True
+        self.dead = False       # nothing replies
 
     @property
     def in_waiting(self):
-        """Bytes ready to read"""
-        return len(self.buf)
+        """Bytes ready to read ( a chunk at a time, if set )"""
+        if self.chunk is None:
+            return len(self.buf)
+        return min(len(self.buf), self.chunk)
+
+    def open(self):
+        """Open the port"""
+        self.is_open = True
 
     def read(self, size):
         """Read up to size bytes"""
@@ -55,7 +66,12 @@ class FakeSerial:
         if not isinstance(data, (bytes, bytearray)):
             raise TypeError(f"write() needs bytes, got {type(data).__name__}")
         self.written.append(bytes(data))
-        key = b"P!" if data.startswith(b"P") else bytes(data)
+        key = bytes(data)
+        if self.dead or key in self.silent:
+            return len(data)
+        if key in self.raw:
+            self.buf += self.raw[key]
+            return len(data)
         if data.startswith(b"P"):
             reply = [blk("!Q       " + data[1:5].decode())]
         else:
@@ -64,4 +80,5 @@ class FakeSerial:
         return len(data)
 
     def close(self):
-        """Nothing to close"""
+        """Close the port"""
+        self.is_open = False
