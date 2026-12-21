@@ -375,7 +375,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
     def process_K(self, packet: bytes):
         """Serial Number"""
         return { 'serial': { 'name': 'Serial Number',
-                            'value': str(packet[2:14], "ascii").strip() } }
+                            'value': str(packet[2:14], "ascii").strip(" \x00") } }
 
     def process_M(self, packet: bytes):
         """Constants"""
@@ -484,8 +484,11 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                               'value': round( val, 1 ), 'unit': 'degC' } }
 
     def process_V(self, packet: bytes):
-        """Firmware Version Number, sent as e.g. "5.89" or "589" """
-        text = str(packet[2:],"ascii").strip()
+        """
+        Firmware Version Number, sent as e.g. "5.89" or "589". Some units end the
+        block with a NUL instead of a space: "!V        5.89\x00"
+        """
+        text = str(packet[2:],"ascii").strip(" \x00")
         raw = float(text) if "." in text else int(text) / 100
         return { 'version': { 'name': 'FW Version', 'value': raw } }
 

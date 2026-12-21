@@ -284,6 +284,16 @@ class DecodingTest(Sleepless):
         self.assertEqual(cw.process_V(blk("!V        589"))['version']['value'], 5.89)
         self.assertEqual(cw.process_V(blk("!V       5.89"))['version']['value'], 5.89)
 
+    def test_version_ending_in_nul(self):
+        """Seen on a real unit ( serial 2640 ): the block ends with NUL, not a space"""
+        block = b"!V        5.89\x00"
+        self.assertEqual(len(block), cf.BLOCK_SIZE)
+        cw = make_cw()
+        self.assertEqual(cw.process_V(block)['version']['value'], 5.89)
+        self.assertEqual(cw.process_K(b"!K       2640\x00")['serial']['value'], "2640")
+        with mock.patch.object(cw, "serial", FakeSerial({b"B!": [block]})):
+            self.assertEqual(cw.get_version()['version']['value'], 5.89)
+
     def test_rain_voltage(self):
         res = make_cw().process_R(blk("!R       3300"))['rain_mvolt']
         self.assertEqual((res['value'], res['name'], res['unit']),
