@@ -267,6 +267,10 @@ systemctl status cloudwatcher@ttyUSB0
   as a rain sensor temperature of -86.7 °C.
 - With a Hydreon optical rain sensor, add `--rain-sensor hydreon` ( and
   calibrate it, see above ).
+- The pressure sensor temperature ( `atm_temp` ) below 0 °C was published
+  as about 650 °C; it is now read as a negative value.
+- With `--ha-discovery`, Home Assistant gets two new entities: "Rain
+  condition" and "Rain" ( a moisture binary sensor ).
 
 ## Upgrading from 1.2:
 Nothing changes unless you add `--ha-discovery` ( see Home Assistant above ).
