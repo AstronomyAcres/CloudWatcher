@@ -19,7 +19,7 @@ the CloudWatcher device may be responsible for the safety of your
 usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
-                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry FREQ]
+                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry MVOLT]
 
 options:
   -h, --help            show this help message and exit
@@ -55,7 +55,8 @@ rain sensor heater:
   --heater-impulse TEMP DURATION CYCLE
                         After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
-  --rain-dry FREQ       Rain frequency at or above which the sensor is dry ( default: 3200 )
+  --rain-dry MVOLT      Rain sensor voltage ( mV ) at or above which the sensor is dry ( default:
+                        3200 )
 ```
 
 Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less
@@ -100,7 +101,7 @@ temperature, and the heater power is stepped towards it, never below
 | between low and high TEMP        | ambient + DELTA, DELTA interpolated from low to high |
 | above `--heater-high` TEMP       | ambient + high DELTA       |
 
-When the sensor stays wet ( rain frequency below `--rain-dry` ) for
+When the sensor stays wet ( rain sensor voltage below `--rain-dry` ) for
 CYCLE seconds, a heat impulse dries it: 100 % until it reaches ambient +
 TEMP, then held there for DURATION seconds ( `--heater-impulse TEMP DURATION
 CYCLE` ). The defaults are the example of Lunatico's document:
@@ -161,8 +162,9 @@ values, add these to `OPTS` in `/etc/default/cloudwatcher`:
   now Lunatico's linear `33 0 0 0 0 0 0` ( `clouds` changes ).
 
 Other changes visible on MQTT:
-- `rain_freq` is labelled `Rain Sensor Frequency` in `Hz` ( was a voltage in
-  `mV`; the value is the same ).
+- The rain sensor value moves from `<topic>/rain_freq` to `<topic>/rain_mvolt`
+  ( key `rain_mvolt` in `status` ), still `Rain Sensor Voltage` in `mV`; the
+  value is the same. Update anything subscribed to `rain_freq`.
 - `<topic>/heater` is new, published only with `--heater`.
 - `gust`, `clouds`, `dewpt` and `dew_delta` are only published when their
   readings are available in that cycle.

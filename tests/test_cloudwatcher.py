@@ -284,9 +284,10 @@ class DecodingTest(Sleepless):
         self.assertEqual(cw.process_V(blk("!V        589"))['version']['value'], 5.89)
         self.assertEqual(cw.process_V(blk("!V       5.89"))['version']['value'], 5.89)
 
-    def test_rain_frequency(self):
-        res = make_cw().process_R(blk("!R       3300"))['rain_freq']
-        self.assertEqual((res['value'], res['unit']), (3300, 'Hz'))
+    def test_rain_voltage(self):
+        res = make_cw().process_R(blk("!R       3300"))['rain_mvolt']
+        self.assertEqual((res['value'], res['name'], res['unit']),
+                         (3300, 'Rain Sensor Voltage', 'mV'))
 
     def test_anemometer_models(self):
         block = blk("!w         10")

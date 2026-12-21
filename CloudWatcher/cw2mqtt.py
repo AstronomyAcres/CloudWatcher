@@ -22,7 +22,7 @@ import CloudWatcher as cf
 
 list_limits = { 'cloud': 21, 'wind': 25 }
 
-POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_freq', 'pressure', 'atm_temp',
+POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_mvolt', 'pressure', 'atm_temp',
            'sensor_temp', 'wind_speed', 'sky_irtemp' ]
 
 # A command that gets no reply this many times in a row, while other commands
@@ -231,7 +231,7 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         power = self.heater.update(
             self.ambient(last),
             rain_temp,
-            last['rain_freq']['value'] if 'rain_freq' in last else None,
+            last['rain_mvolt']['value'] if 'rain_mvolt' in last else None,
             self.clock())
         reply = self.cw.set_pwm(round(power * 1023 / 100))
         status = self.heater.status()
@@ -393,9 +393,9 @@ def main(argv=None):
                              "TEMP for DURATION seconds; any 0 disables it "
                              + shown(defaults.impulse_temp, defaults.impulse_duration,
                                      defaults.impulse_cycle))
-    heater.add_argument("--rain-dry", type=float, metavar="FREQ",
+    heater.add_argument("--rain-dry", type=float, metavar="MVOLT",
                         default=defaults.dry_threshold,
-                        help="Rain frequency at or above which the sensor is dry "
+                        help="Rain sensor voltage ( mV ) at or above which the sensor is dry "
                              + shown(defaults.dry_threshold))
     args = parser.parse_args(argv)
 
