@@ -3,7 +3,7 @@
 import io
 import json
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import CloudWatcher as cf
@@ -79,7 +79,7 @@ class BasicUnitTest(BridgeTestCase):
     def test_clouds_use_ir_sensor_temperature(self):
         bridge, rec = self.make_bridge(BASIC)
         self.cycles(bridge)
-        expected = bridge.cw.get_adjusted_sky(-15.0, 12.0, cw2mqtt.CLOUD_MODEL)
+        expected = bridge.cw.get_adjusted_sky(-15.0, 12.0, cw2mqtt.DEFAULT_SKY_MODEL)
         self.assertEqual(rec.last('clouds')['value'], round(expected, 1))
 
     def test_no_clouds_without_any_ambient(self):
@@ -89,6 +89,12 @@ class BasicUnitTest(BridgeTestCase):
         self.cycles(bridge, 2)
         self.assertNotIn('clouds', rec.keys())
         self.assertEqual(bridge.cloud_list, [])
+
+    def test_custom_sky_model(self):
+        bridge, rec = self.make_bridge(BASIC)
+        bridge.sky_model = cf.SkyTemperatureModel(100, 0, 0, 0, 0, 0, 0)
+        self.cycles(bridge)
+        self.assertEqual(rec.last('clouds')['value'], -27.0)     # -15 - 12
 
     def test_startup_is_retained(self):
         bridge, rec = self.make_bridge(BASIC)
@@ -226,6 +232,31 @@ class MainTest(unittest.TestCase):
             cw2mqtt.main(["-p", "/dev/fake", "-a", "gray", "-s", "19.6", "-e", "1222"])
         ctor.assert_called_once_with("/dev/fake", 1222, wind_sensor=cf.WIND_GRAY,
                                      sky_quality_reference=19.6)
+
+    def run_main(self, argv):
+        """Run main() and return the Bridge it built"""
+        bridges = []
+
+        def run(bridge):
+            bridges.append(bridge)
+        with mock.patch.object(cf, "CloudWatcher"), \
+             mock.patch.object(cw2mqtt.Bridge, "run", run), \
+             redirect_stdout(io.StringIO()):
+            cw2mqtt.main(["-p", "/dev/fake"] + argv)
+        return bridges[0]
+
+    def test_sky_model_default(self):
+        self.assertEqual(self.run_main([]).sky_model, cw2mqtt.DEFAULT_SKY_MODEL)
+
+    def test_sky_model_option(self):
+        model = self.run_main(["-k", "33", "0", "8", "100", "100", "-1.5", "0"]).sky_model
+        self.assertEqual(model, cf.SkyTemperatureModel(33, 0, 8, 100, 100, -1.5, 0))
+        self.assertEqual(self.run_main(["--sky-model"] + ["1"] * 7).sky_model,
+                         cf.SkyTemperatureModel(*[1.0] * 7))
+
+    def test_sky_model_needs_seven_values(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main(["-k", "33", "0", "8"])
 
     def test_mqtt_publisher_runs_network_loop(self):
         import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel

@@ -31,12 +31,8 @@ POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_freq', 'pressure', 'atm_temp'
 MAX_TIMEOUTS = 2
 SKIP_CYCLES = 20
 
-CLOUD_MODEL = cf.SkyTemperatureModel(43, 50, 20, 30, 80, 0, 0)
-# Other models tried:
-#   cf.SkyTemperatureModel(30, 200, 6, 140, 100, 0, 0)
-#   cf.SkyTemperatureModel(60, 260, 20, 30, 80, 0, 0)
-#   Allsky: cf.SkyTemperatureModel(43, 50, 20, 30, 80, 0, 0)
-#   Obs2:   cf.SkyTemperatureModel(53, 55, 20, 30, 80, 0, 0)
+# Sky temperature correction coefficients K1..K7 ( see README ); -k overrides
+DEFAULT_SKY_MODEL = cf.SkyTemperatureModel(43, 50, 20, 30, 80, 0, 0)
 
 def signal_handler(signum, frame): # pylint: disable=unused-argument
     """Exit cleanly on SIGINT"""
@@ -71,17 +67,20 @@ def is_reading(entry) -> bool:
             and not isinstance(entry.get('value'), bool))
 
 
-class Bridge:
+class Bridge: # pylint: disable=too-many-instance-attributes
     """Polls a CloudWatcher and publishes the readings"""
 
-    def __init__(self, cw, publish, interval: int = 15):
+    def __init__(self, cw, publish, interval: int = 15,
+                 sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL):
         """
-        cw:       CloudWatcher instance
-        publish:  callable(topic_key, payload_dict, retain_override=None)
+        cw:        CloudWatcher instance
+        publish:   callable(topic_key, payload_dict, retain_override=None)
+        sky_model: sky temperature correction coefficients K1..K7
         """
         self.cw = cw
         self.publish = publish
         self.interval = interval
+        self.sky_model = sky_model
         self.lists = {}
         self.cloud_list = []
         self.timeouts = {}      # command name -> consecutive timeouts
@@ -178,7 +177,7 @@ class Bridge:
                 ambient = last['ambir']['value']
             else:
                 ambient = self.cw.ambient_temp
-            sky = self.cw.get_adjusted_sky(last['skyir']['value'], ambient, CLOUD_MODEL)
+            sky = self.cw.get_adjusted_sky(last['skyir']['value'], ambient, self.sky_model)
             if sky is not None:
                 self.cloud_list.append(sky)
             else:
@@ -279,6 +278,11 @@ def main(argv=None):
     parser.add_argument("-s", "--sqm-reference", default = 19.6, type=float,
                         help="SQReference for the MPSAS light sensor "
                              "( default 19.6, as in Lunatico's software )")
+    default_k = [ getattr(DEFAULT_SKY_MODEL, f"k_{i}") for i in range(1, 8) ]
+    parser.add_argument("-k", "--sky-model", nargs=7, type=float, default=default_k,
+                        metavar=("K1", "K2", "K3", "K4", "K5", "K6", "K7"),
+                        help="Sky temperature correction coefficients, as in Lunatico's "
+                             "software ( default: " + " ".join(map(str, default_k)) + " )")
     args = parser.parse_args(argv)
 
     signal.signal(signal.SIGINT, signal_handler)
@@ -291,7 +295,9 @@ def main(argv=None):
     cw = cf.CloudWatcher(args.port, args.elevation,
                          wind_sensor = cf.WIND_GRAY if args.anemometer == "gray" else cf.WIND_BLACK,
                          sky_quality_reference = args.sqm_reference)
-    Bridge(cw, publish, args.interval).run()
+    sky_model = cf.SkyTemperatureModel(*args.sky_model)
+    print(f"Sky temperature model: {sky_model}", flush=True)
+    Bridge(cw, publish, args.interval, sky_model).run()
 
 if __name__ == "__main__":
     main()

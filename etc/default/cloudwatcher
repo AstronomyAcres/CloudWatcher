@@ -1,25 +1,26 @@
 # $ ./cw2mqtt.py --help
 # usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
-#                   [-a {black,gray}] [-s SQM_REFERENCE]
-# 
+#                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7]
+#
 # options:
 #   -h, --help            show this help message and exit
-#   -b BROKER, --broker BROKER
-#                         MQTT Broker to publish to
-#   -e ELEVATION, --elevation ELEVATION
+#   -b, --broker BROKER   MQTT Broker to publish to ( none: print to stdout )
+#   -e, --elevation ELEVATION
 #                         Elevation above Sea Level in Meters ( for relative atmospheric pressure
 #                         calculation )
-#   -i INTERVAL, --interval INTERVAL
+#   -i, --interval INTERVAL
 #                         MQTT update interval ( default 15 second )
-#   -p PORT, --port PORT  Comm port descriptor, e.g /dev/ttyUSB0 or COM1
+#   -p, --port PORT       Comm port descriptor, e.g /dev/ttyUSB0 or COM1
 #   -r, --retain          MQTT Retain?
-#   -t TOPIC, --topic TOPIC
-#                         MQTT topic prefix
+#   -t, --topic TOPIC     MQTT topic prefix
 #   -a, --anemometer {black,gray}
 #                         Anemometer model ( default black; gray is the original model )
 #   -s, --sqm-reference SQM_REFERENCE
-#                         SQReference for the MPSAS light sensor ( default 19.6, as in
-#                         Lunatico's software )
+#                         SQReference for the MPSAS light sensor ( default 19.6, as in Lunatico's
+#                         software )
+#   -k, --sky-model K1 K2 K3 K4 K5 K6 K7
+#                         Sky temperature correction coefficients, as in Lunatico's software (
+#                         default: 43 50 20 30 80 0 0 )
 #
 
 
