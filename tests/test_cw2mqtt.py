@@ -439,10 +439,12 @@ class MainTest(unittest.TestCase):
 
     @staticmethod
     def connack(name="Success"):
-        """A paho 2.x CONNACK reason code"""
+        """A CONNACK result: a reason code with paho 2.x, the return code with 1.x"""
+        from paho.mqtt import reasoncodes # pylint: disable=import-outside-toplevel
+        if not hasattr(reasoncodes, "ReasonCode"):              # paho 1.x
+            return {"Success": 0, "Not authorized": 5}[name]
         from paho.mqtt.packettypes import PacketTypes # pylint: disable=import-outside-toplevel
-        from paho.mqtt.reasoncodes import ReasonCode # pylint: disable=import-outside-toplevel
-        return ReasonCode(PacketTypes.CONNACK, name)
+        return reasoncodes.ReasonCode(PacketTypes.CONNACK, name)
 
     def connect(self, publisher, client, name="Success"):
         with redirect_stdout(io.StringIO()):
