@@ -153,6 +153,12 @@ systemctl status cloudwatcher@ttyUSB0
 
 
 
+## Upgrading from 1.1:
+The rain sensor value moves from `<topic>/rain_freq` to `<topic>/rain_mvolt`
+( key `rain_mvolt` in `status` ), named `Rain Sensor Voltage` in `mV`; the
+value is the same. Update anything subscribed to `rain_freq`. No options
+change.
+
 ## Upgrading from 1.0:
 Two defaults changed, and they change published values. To keep the 1.0
 values, add these to `OPTS` in `/etc/default/cloudwatcher`:
