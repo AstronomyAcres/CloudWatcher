@@ -318,8 +318,14 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                                            / ( ( 1023 / raw ) - 1 ), 1) } }
 
     def process_5(self, packet: bytes):
-        """NTC Temperature of Rain Sensor"""
+        """
+        NTC Temperature of Rain Sensor. A full scale reading ( 1023 ) is an open
+        NTC, 0 a shorted one: no reading, e.g. with a Hydreon optical rain sensor,
+        whose adapter leaves the capacitive sensor's NTC unconnected.
+        """
         raw = int(str(packet[2:], "ascii").strip())
+        if raw >= 1023 or raw <= 0:
+            return None
         return { 'rain_temp': { 'raw': raw, 'name': 'Rain Sensor NTC Temperature', 'value':
             self.process_ntc(
                 raw,
@@ -698,6 +704,7 @@ class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
     impulse_duration: float = 60    # ... held for this many seconds ...
     impulse_cycle: float = 600      # ... after this many seconds of wet / rain
     dry_threshold: float = 3200     # rain sensor mV at or above this is dry
+    unknown_below: float = 40       # ... below this ( or above 8000 ) unknown, not wet
 
     @property
     def impulse_enabled(self) -> bool:
@@ -710,8 +717,51 @@ HEATER_STEPS = ( (8, 40), (4, 20), (3, 10), (2, 6), (1, 4), (0.5, 2), (0.3, 1) )
 HEATER_STEP_PERIOD = 10
 # Longest period one adjustment is scaled for, e.g. after a pause
 HEATER_MAX_PERIOD = 60
-# Rain sensor value below this is 'Unknown' ( sensor error ), not wet
+# Rain sensor values outside RAIN_UNKNOWN_BELOW .. RAIN_UNKNOWN_ABOVE are
+# 'Unknown' ( sensor error ), not wet. Lunatico's software: unknown below its
+# Rain limit ( default 40 ), and above 8000 since version 9.2.0.
 RAIN_UNKNOWN_BELOW = 40
+RAIN_UNKNOWN_ABOVE = 8000
+
+# Rain conditions, as in Lunatico's software
+RAIN_DRY = "dry"
+RAIN_WET = "wet"
+RAIN_RAIN = "rain"
+RAIN_UNKNOWN = "unknown"
+RAIN_CONDITIONS = ( RAIN_DRY, RAIN_WET, RAIN_RAIN, RAIN_UNKNOWN )
+
+# Rain sensor types
+RAIN_CAPACITIVE = "capacitive"      # the standard, heated capacitive sensor
+RAIN_HYDREON = "hydreon"            # a Hydreon optical sensor ( RG-9 ... ), no heater
+
+
+@dataclass(frozen=True)
+class RainLimits:
+    """
+    Rain condition limits on the rain sensor value, as in Lunatico's software
+    ( Limits tab ). Defaults are its capacitive sensor's: dry at 3200 and above,
+    wet from 2800, rain from 40, unknown below 40 or above 8000.
+    A Hydreon sensor needs limits from a calibration of its two readings.
+    """
+    dry: float = 3200
+    wet: float = 2800
+    unknown_below: float = RAIN_UNKNOWN_BELOW
+
+    def __post_init__(self):
+        if not self.unknown_below < self.wet < self.dry:
+            raise ValueError("rain limits must be: unknown < wet < dry, got "
+                             f"{self.unknown_below:g} {self.wet:g} {self.dry:g}")
+
+    def condition(self, value: Optional[float]) -> str:
+        """dry / wet / rain / unknown, for one rain sensor value"""
+        if value is None or value < self.unknown_below or value > RAIN_UNKNOWN_ABOVE:
+            return RAIN_UNKNOWN
+        # A dry sensor may read exactly the limit ( e.g. 3200 ): that is dry
+        if value >= self.dry:
+            return RAIN_DRY
+        if value >= self.wet:
+            return RAIN_WET
+        return RAIN_RAIN
 
 HEATER_NORMAL = "normal"
 HEATER_IMPULSE = "impulse"          # heating at 100 % to the impulse temperature
@@ -771,7 +821,8 @@ class RainHeater: # pylint: disable=too-many-instance-attributes
         if rain_mvolt is None:
             return
         # A dry sensor may read exactly the threshold ( e.g. 3200 ): that is dry
-        if RAIN_UNKNOWN_BELOW <= rain_mvolt < self.config.dry_threshold:
+        if (self.config.unknown_below <= rain_mvolt < self.config.dry_threshold
+                and rain_mvolt <= RAIN_UNKNOWN_ABOVE):
             if self.wet_since is None:
                 self.wet_since = now
         else:

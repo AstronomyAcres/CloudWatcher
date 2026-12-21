@@ -17,6 +17,7 @@ import math
 import numbers
 import signal
 import sys
+import statistics
 import threading
 import time
 from typing import Optional
@@ -78,13 +79,17 @@ class Bridge: # pylint: disable=too-many-instance-attributes
     def __init__(self, cw, publish, interval: int = 15, *, # pylint: disable=too-many-arguments
                  sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL,
                  heater: Optional[cf.RainHeater] = None,
-                 discovery: Optional[hass.Discovery] = None):
+                 discovery: Optional[hass.Discovery] = None,
+                 rain_limits: Optional[cf.RainLimits] = cf.RainLimits(),
+                 rain_sensor: str = cf.RAIN_CAPACITIVE):
         """
-        cw:        CloudWatcher instance
-        publish:   callable(topic_key, payload_dict, retain_override=None)
-        sky_model: sky temperature correction coefficients K1..K7
-        heater:    rain sensor heater control, or None to leave the heater alone
-        discovery: Home Assistant discovery, or None
+        cw:          CloudWatcher instance
+        publish:     callable(topic_key, payload_dict, retain_override=None)
+        sky_model:   sky temperature correction coefficients K1..K7
+        heater:      rain sensor heater control, or None to leave the heater alone
+        discovery:   Home Assistant discovery, or None
+        rain_limits: limits of the published rain condition, or None for none
+        rain_sensor: cf.RAIN_CAPACITIVE or cf.RAIN_HYDREON
         """
         self.cw = cw
         self.publish = publish
@@ -92,6 +97,8 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.sky_model = sky_model
         self.heater = heater
         self.discovery = discovery
+        self.rain_limits = rain_limits
+        self.rain_sensor = rain_sensor
         self.info = {}          # 'serial', 'version' of the unit, once read
         self.pending = None     # messages held back during a cycle
         self.clock = time.monotonic     # seconds, for the heater control
@@ -230,14 +237,34 @@ class Bridge: # pylint: disable=too-many-instance-attributes
             else:
                 self.lists[k] = []
 
+        self.update_rain_state(last, now)
         self.update_clouds(last, now)
         self.update_dewpoint(last, now)
         self.update_heater(last, now)
         self.send({ 'status': last })
         if self.discovery:
             # sent before this cycle's readings, which are held back until now
-            self.discovery.update(list(last), self.info, self.cw.sources)
+            sources = dict(self.cw.sources, rain_mvolt=self.rain_sensor)
+            self.discovery.update(list(last), self.info, sources)
         return last
+
+    def update_rain_state(self, last: dict, now: int):
+        """
+        Rain condition ( dry / wet / rain / unknown ), from the median of the
+        cycle's rain sensor samples. Not their average: averaging across a change,
+        e.g. of a two-level Hydreon sensor, would show a passing 'wet'. Not the
+        latest sample: a dry capacitive sensor jitters between 3199 and 3200,
+        and a single glitch would flip the condition.
+        """
+        if self.rain_limits is None or 'rain_mvolt' not in last:
+            return
+        reading = last['rain_mvolt']
+        # median_low: always one of the samples, also for an even count
+        sample = statistics.median_low(reading.get('list', [reading['value']]))
+        last['rain_state'] = { 'name': 'Rain Condition',
+                               'value': self.rain_limits.condition(sample),
+                               'mvolt': sample, 'epoch': now }
+        self.send({ 'rain_state': last['rain_state'] })
 
     def ambient(self, last: dict) -> Optional[float]:
         """Averaged ambient of this cycle: RH sensor, else IR sensor temperature"""
@@ -494,10 +521,26 @@ def build_parser() -> argparse.ArgumentParser:
                              "TEMP for DURATION seconds; any 0 disables it "
                              + shown(defaults.impulse_temp, defaults.impulse_duration,
                                      defaults.impulse_cycle))
-    heater.add_argument("--rain-dry", type=float, metavar="MVOLT",
-                        default=defaults.dry_threshold,
-                        help="Rain sensor voltage ( mV ) at or above which the sensor is dry "
-                             + shown(defaults.dry_threshold))
+    rain = parser.add_argument_group(
+        "rain sensor", "The rain condition ( dry / wet / rain / unknown ) is published as "
+        "rain_state, from the rain sensor voltage ( rain_mvolt ). Defaults are Lunatico's "
+        "for the capacitive sensor; a Hydreon sensor needs --rain-dry and --rain-wet from a "
+        "calibration ( see README ).")
+    limits = cf.RainLimits()
+    rain.add_argument("--rain-sensor", choices=[ cf.RAIN_CAPACITIVE, cf.RAIN_HYDREON ],
+                      default=cf.RAIN_CAPACITIVE,
+                      help="Rain sensor type: the standard capacitive one, or a Hydreon "
+                           "optical sensor ( no heater, no rain sensor temperature ) "
+                           "( default: %(default)s )")
+    rain.add_argument("--rain-dry", type=float, metavar="MVOLT",
+                      help="At or above this the sensor is dry; also the heater's dry limit "
+                           + shown(limits.dry))
+    rain.add_argument("--rain-wet", type=float, metavar="MVOLT",
+                      help="At or above this, and below --rain-dry, wet; below it, rain "
+                           + shown(limits.wet))
+    rain.add_argument("--rain-unknown", type=float, metavar="MVOLT",
+                      help="Below this ( or above 8000 ) unknown, a sensor error "
+                           + shown(limits.unknown_below))
     ha_group = parser.add_argument_group(
         "Home Assistant", "MQTT discovery of the sensors the unit has. Off unless "
         "--ha-discovery is given.")
@@ -511,10 +554,35 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def heater_config_from(args, parser) -> Optional[cf.RainHeaterConfig]:
+def rain_limits_from(args, parser) -> Optional[cf.RainLimits]:
+    """
+    The rain condition limits of the command line. None for a Hydreon sensor
+    without --rain-dry and --rain-wet: its readings depend on the unit and cable.
+    """
+    if args.rain_sensor == cf.RAIN_HYDREON and (args.rain_dry is None or args.rain_wet is None):
+        if args.rain_dry is not None or args.rain_wet is not None:
+            parser.error("--rain-sensor hydreon needs both --rain-dry and --rain-wet")
+        return None
+    defaults = cf.RainLimits()
+    try:
+        return cf.RainLimits(
+            dry=defaults.dry if args.rain_dry is None else args.rain_dry,
+            wet=defaults.wet if args.rain_wet is None else args.rain_wet,
+            unknown_below=(defaults.unknown_below if args.rain_unknown is None
+                           else args.rain_unknown))
+    except ValueError:
+        parser.error("rain limits must be: --rain-unknown < --rain-wet < --rain-dry")
+        raise   # not reached: parser.error exits
+
+
+def heater_config_from(args, parser, rain_limits: Optional[cf.RainLimits] = None
+                       ) -> Optional[cf.RainHeaterConfig]:
     """The heater settings of the command line, or None without --heater"""
     if not args.heater:
         return None
+    if args.rain_sensor == cf.RAIN_HYDREON:
+        parser.error("--heater: a Hydreon rain sensor has no heater to control")
+    rain_limits = rain_limits or cf.RainLimits()
     if args.heater_high[0] <= args.heater_low[0]:
         parser.error("--heater-high TEMP must be above --heater-low TEMP")
     if not 0 <= args.heater_min <= 100:
@@ -527,14 +595,15 @@ def heater_config_from(args, parser) -> Optional[cf.RainHeaterConfig]:
         min_power=args.heater_min,
         impulse_temp=args.heater_impulse[0], impulse_duration=args.heater_impulse[1],
         impulse_cycle=args.heater_impulse[2],
-        dry_threshold=args.rain_dry)
+        dry_threshold=rain_limits.dry, unknown_below=rain_limits.unknown_below)
 
 
 def main(argv=None):
     """Command line entry point"""
     parser = build_parser()
     args = parser.parse_args(argv)
-    heater_config = heater_config_from(args, parser)
+    rain_limits = rain_limits_from(args, parser)
+    heater_config = heater_config_from(args, parser, rain_limits)
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
@@ -560,10 +629,16 @@ def main(argv=None):
                          sky_quality_reference = args.sqm_reference)
     sky_model = cf.SkyTemperatureModel(*args.sky_model)
     print(f"Sky temperature model: {sky_model}", flush=True)
+    if rain_limits:
+        print(f"Rain sensor ( {args.rain_sensor} ): {rain_limits}", flush=True)
+    else:
+        print(f"Rain sensor ( {args.rain_sensor} ): no rain condition until --rain-dry and "
+              "--rain-wet are set from a calibration", flush=True)
     try:
         Bridge(cw, publish, args.interval, sky_model=sky_model,
                heater=cf.RainHeater(heater_config) if heater_config else None,
-               discovery=discovery).run()
+               discovery=discovery, rain_limits=rain_limits,
+               rain_sensor=args.rain_sensor).run()
     finally:
         publish.close()
 

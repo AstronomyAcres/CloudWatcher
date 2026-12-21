@@ -19,7 +19,8 @@ the CloudWatcher device may be responsible for the safety of your
 usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
-                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry MVOLT] [--ha-discovery]
+                  [--heater-impulse TEMP DURATION CYCLE] [--rain-sensor {capacitive,hydreon}]
+                  [--rain-dry MVOLT] [--rain-wet MVOLT] [--rain-unknown MVOLT] [--ha-discovery]
                   [--ha-prefix HA_PREFIX] [--ha-name HA_NAME]
 
 options:
@@ -56,8 +57,20 @@ rain sensor heater:
   --heater-impulse TEMP DURATION CYCLE
                         After CYCLE seconds of wet / rain, heat the sensor to ambient + TEMP for
                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
-  --rain-dry MVOLT      Rain sensor voltage ( mV ) at or above which the sensor is dry ( default:
+
+rain sensor:
+  The rain condition ( dry / wet / rain / unknown ) is published as rain_state, from the rain
+  sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor; a Hydreon
+  sensor needs --rain-dry and --rain-wet from a calibration ( see README ).
+
+  --rain-sensor {capacitive,hydreon}
+                        Rain sensor type: the standard capacitive one, or a Hydreon optical sensor
+                        ( no heater, no rain sensor temperature ) ( default: capacitive )
+  --rain-dry MVOLT      At or above this the sensor is dry; also the heater's dry limit ( default:
                         3200 )
+  --rain-wet MVOLT      At or above this, and below --rain-dry, wet; below it, rain ( default:
+                        2800 )
+  --rain-unknown MVOLT  Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
 
 Home Assistant:
   MQTT discovery of the sensors the unit has. Off unless --ha-discovery is given.
@@ -93,6 +106,50 @@ warmer, the correction must be increased: raise K1 a little if this happens
 below 25 degC, adjust K3..K5 if above 30 degC. If it is level but too low,
 adjust K2: a smaller K2 shifts the correction upwards ( negative values are
 allowed ).
+
+## Rain sensor:
+The rain sensor value is published as is to `<topic>/rain_mvolt`: high when
+dry, lower when wet. The rain condition is published next to it, to
+`<topic>/rain_state` ( key `rain_state` in `status` ), as in Lunatico's
+software:
+```
+{"name": "Rain Condition", "value": "dry", "mvolt": 3200, "epoch": 1797819365}
+```
+
+| Condition | Rain sensor value ( default limits )          | Option           |
+|-----------|-----------------------------------------------|------------------|
+| `dry`     | at or above `--rain-dry` ( 3200 )             | `--rain-dry`     |
+| `wet`     | from `--rain-wet` ( 2800 ) up to `--rain-dry` | `--rain-wet`     |
+| `rain`    | from `--rain-unknown` ( 40 ) up to `--rain-wet` | `--rain-unknown` |
+| `unknown` | below `--rain-unknown`, or above 8000: a sensor error |          |
+
+The defaults are Lunatico's for the standard capacitive sensor. The
+condition comes from the median of the cycle's readings ( `mvolt` is that
+reading ), not their average: a change shows within a cycle, without a
+passing `wet` in between, and a single odd reading does not flip it ( a dry
+capacitive sensor jitters between 3199 and 3200 ).
+
+### Hydreon optical rain sensor:
+A CloudWatcher adapted for a Hydreon sensor ( RG-9, RG-15 ) reads it on the
+same input, as two levels: one for dry, a lower one for rain. Both depend on
+the unit and its cable, so there are no default limits: use
+`--rain-sensor hydreon`, then calibrate as Lunatico describes
+( [How the Hydreon works with the CloudWatcher](https://lunaticoastro.com/how-the-hydreon-works-with-the-cloudwatcher/) ):
+1. note `rain_mvolt` while the sensor is dry,
+2. sprinkle a few drops of water on it, or touch it, until the value drops, and note it,
+3. set `--rain-dry` and `--rain-wet` between the two, `--rain-unknown` well
+   below the rain value. For dry 2000 and rain 500, Lunatico suggests
+   `--rain-dry 1500 --rain-wet 1400 --rain-unknown 100`. Keep a margin: the
+   readings vary slightly with temperature.
+
+Until `--rain-dry` and `--rain-wet` are given, no rain condition is
+published. With `--rain-sensor hydreon`:
+- `--heater` is refused: the adapter disconnects the capacitive sensor and
+  its heater,
+- the rain sensor temperature is not published, as for any unconnected
+  rain sensor NTC ( it reads full scale, which used to show as -86.7 °C ),
+- Home Assistant shows the value as a diagnostic "Rain sensor signal
+  (Hydreon)".
 
 ## Rain sensor heater:
 The CloudWatcher only exposes the rain sensor heater power; keeping the
@@ -155,6 +212,8 @@ sensor, NTC, pressure sensor ).
 | Rain sensor voltage, supply voltage                   | `voltage`              | mV, V       |
 | Sky quality, sky brightness, rain heater power        | none                   | mag/arcsec², kΩ, % |
 | Rain heater mode ( with `--heater` )                  | `enum`                 |             |
+| Rain condition: dry / wet / rain / unknown            | `enum`                 |             |
+| Rain: on for wet or rain, off for dry ( binary sensor ) | `moisture`           |             |
 
 All numeric sensors have state class `measurement`, so Home Assistant keeps
 long term statistics for them. Supply voltage, pressure sensor temperature
@@ -162,9 +221,9 @@ and heater mode are diagnostic sensors. Home Assistant converts the units to
 yours ( e.g. °F, mph, inHg ). `temperature_delta` needs Home Assistant 2025.11
 or later.
 
-The configs are retained, under `<--ha-prefix>/sensor/<node>/`, where the
-node is the topic with `/` replaced by `_`: for `-t cloudwatcher/allsky`,
-`homeassistant/sensor/cloudwatcher_allsky/`. The device is named
+The configs are retained, under `<--ha-prefix>/sensor/<node>/` ( and
+`binary_sensor` for Rain ), where the node is the topic with `/` replaced by
+`_`: for `-t cloudwatcher/allsky`, `homeassistant/sensor/cloudwatcher_allsky/`. The device is named
 `--ha-name`, by default "CloudWatcher" plus the last part of the topic. A
 sensor becomes unavailable when it has not reported for 5 update intervals
 ( at least 2 minutes ), and all of them when cw2mqtt stops: it publishes
@@ -198,6 +257,16 @@ systemctl status cloudwatcher@ttyUSB0
   - Note: Again, use the correct port, in place of `ttyUSB0`
 
 
+
+## Upgrading from 1.3:
+- A new reading, `<topic>/rain_state` ( and `rain_state` in `status` ): dry /
+  wet / rain / unknown ( see Rain sensor above ). `rain_mvolt` is unchanged.
+- `--rain-dry` now also sets the dry limit of the rain condition, with the
+  new `--rain-wet` and `--rain-unknown`; the heater uses the same limits.
+- An unconnected rain sensor NTC ( raw value 1023 ) is no longer published
+  as a rain sensor temperature of -86.7 °C.
+- With a Hydreon optical rain sensor, add `--rain-sensor hydreon` ( and
+  calibrate it, see above ).
 
 ## Upgrading from 1.2:
 Nothing changes unless you add `--ha-discovery` ( see Home Assistant above ).

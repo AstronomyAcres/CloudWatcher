@@ -36,6 +36,62 @@ class Recorder:
         return [c[1] for c in self.calls if c[0] == key][-1]
 
 
+class RainStateTest(unittest.TestCase):
+    """The rain condition, published as rain_state next to rain_mvolt"""
+
+    def bridge(self, **kwargs):
+        rec = Recorder()
+        return cw2mqtt.Bridge(mock.MagicMock(), rec, interval=0, **kwargs), rec
+
+    def condition(self, samples, limits=cf.RainLimits()):
+        bridge, rec = self.bridge(rain_limits=limits)
+        bridge.update_rain_state({ 'rain_mvolt': { 'value': sum(samples) / len(samples),
+                                                   'list': samples } }, 1)
+        state = rec.last('rain_state')
+        return state['value'], state['mvolt']
+
+    def test_from_median_sample(self):
+        """Not the average: 3200 3200 900 900 900 averages 1980, but it rains"""
+        bridge, rec = self.bridge()
+        last = { 'rain_mvolt': { 'value': 1980.0, 'list': [3200, 3200, 900, 900, 900] } }
+        bridge.update_rain_state(last, 1000)
+        self.assertEqual(rec.last('rain_state'), { 'name': 'Rain Condition', 'value': 'rain',
+                                                   'mvolt': 900, 'epoch': 1000 })
+        self.assertEqual(last['rain_mvolt']['value'], 1980.0)      # unchanged
+        self.assertEqual(rec.keys(), ['rain_state'])
+
+    def test_dry_jitter_and_glitches(self):
+        """allsky, dry, reads 3199 in some samples; obs2 once read 2085 among 2605s"""
+        self.assertEqual(self.condition([3200, 3199, 3200, 3200, 3199]), ('dry', 3200))
+        self.assertEqual(self.condition([3200, 3200, 3200, 3200, 900]), ('dry', 3200))
+        self.assertEqual(self.condition([2605, 2606, 2085, 2606, 2603],
+                                        cf.RainLimits(2400, 2300, 100)), ('dry', 2605))
+
+    def test_two_levels_never_in_between(self):
+        """A Hydreon reads dry or rain: the condition is one of them, never 'wet'"""
+        hydreon = cf.RainLimits(1500, 1400, 100)
+        self.assertEqual(self.condition([2000, 2000, 500, 500, 500], hydreon), ('rain', 500))
+        self.assertEqual(self.condition([2000, 2000, 2000, 500, 500], hydreon), ('dry', 2000))
+        self.assertEqual(self.condition([2000, 500, 500, 2000], hydreon), ('rain', 500))
+
+    def test_single_sample(self):
+        bridge, rec = self.bridge()
+        bridge.update_rain_state({ 'rain_mvolt': { 'value': 3200 } }, 1)
+        self.assertEqual(rec.last('rain_state')['value'], 'dry')
+
+    def test_no_rain_reading_or_no_limits(self):
+        bridge, rec = self.bridge()
+        bridge.update_rain_state({}, 1)
+        bridge, rec2 = self.bridge(rain_limits=None)
+        bridge.update_rain_state({ 'rain_mvolt': { 'value': 900 } }, 1)
+        self.assertEqual(rec.calls + rec2.calls, [])
+
+    def test_custom_limits(self):
+        bridge, rec = self.bridge(rain_limits=cf.RainLimits(1500, 1400, 100))
+        bridge.update_rain_state({ 'rain_mvolt': { 'value': 2000 } }, 1)
+        self.assertEqual(rec.last('rain_state')['value'], 'dry')
+
+
 class BridgeTestCase(unittest.TestCase):
     """Bridge on a fake device, without real sleeps or console noise"""
 
@@ -97,6 +153,27 @@ class BasicUnitTest(BridgeTestCase):
         self.cycles(bridge, 2)
         self.assertNotIn('clouds', rec.keys())
         self.assertEqual(bridge.cloud_list, [])
+
+    def test_rain_state_next_to_rain_mvolt(self):
+        bridge, rec = self.make_bridge(BASIC)
+        status = self.cycles(bridge)
+        self.assertEqual(rec.last('rain_mvolt')['value'], 3300)      # as before
+        self.assertEqual(rec.last('rain_state')['value'], 'dry')
+        self.assertEqual(status['rain_state']['mvolt'], 3300)
+        responses = dict(BASIC)
+        responses[b"E!"] = [blk("!R        950")]
+        bridge, rec = self.make_bridge(responses)
+        self.cycles(bridge)
+        self.assertEqual((rec.last('rain_mvolt')['value'], rec.last('rain_state')['value']),
+                         (950, 'rain'))
+
+    def test_open_rain_ntc_not_published(self):
+        responses = dict(BASIC)
+        responses[b"C!"] = [blk("!6        950"), blk("!4        200"), blk("!5       1023")]
+        bridge, rec = self.make_bridge(responses)
+        status = self.cycles(bridge)
+        self.assertNotIn('rain_temp', rec.keys())
+        self.assertIn('rain_state', status)
 
     def test_custom_sky_model(self):
         bridge, rec = self.make_bridge(BASIC)
@@ -413,6 +490,38 @@ class MainTest(unittest.TestCase):
         self.assertEqual(heater.config, cf.RainHeaterConfig(
             low_temp=-5, low_delta=8, high_temp=15, high_delta=3, min_power=15,
             impulse_temp=12, impulse_duration=90, impulse_cycle=900, dry_threshold=2900))
+
+    def test_rain_defaults(self):
+        bridge = self.run_main([])
+        self.assertEqual((bridge.rain_sensor, bridge.rain_limits),
+                         (cf.RAIN_CAPACITIVE, cf.RainLimits()))
+
+    def test_rain_options(self):
+        bridge = self.run_main(["--rain-dry", "3000", "--rain-wet", "2500", "--rain-unknown",
+                                "100", "--heater"])
+        self.assertEqual(bridge.rain_limits, cf.RainLimits(3000, 2500, 100))
+        # the heater's dry / unknown limits are the same
+        self.assertEqual((bridge.heater.config.dry_threshold,
+                          bridge.heater.config.unknown_below), (3000, 100))
+
+    def test_hydreon(self):
+        bridge = self.run_main(["--rain-sensor", "hydreon"])
+        self.assertEqual(bridge.rain_sensor, cf.RAIN_HYDREON)
+        self.assertIsNone(bridge.rain_limits)        # not calibrated: no rain_state
+        bridge = self.run_main(["--rain-sensor", "hydreon", "--rain-dry", "1500",
+                                "--rain-wet", "1400", "--rain-unknown", "100"])
+        self.assertEqual(bridge.rain_limits, cf.RainLimits(1500, 1400, 100))
+
+    def test_rain_option_errors(self):
+        for argv in (["--rain-sensor", "hydreon", "--heater"],
+                     ["--rain-sensor", "hydreon", "--rain-dry", "1500"],
+                     ["--rain-dry", "2700"],                 # below the default wet 2800
+                     ["--rain-wet", "3000", "--rain-dry", "3000"],
+                     ["--rain-unknown", "2900"],
+                     ["--rain-sensor", "optical"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), \
+                 self.assertRaises(SystemExit):
+                self.run_main(argv)
 
     def test_heater_option_errors(self):
         for argv in (["--heater-high", "0", "4"], ["--heater-min", "120"],

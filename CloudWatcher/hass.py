@@ -19,6 +19,7 @@ MODEL = "AAG CloudWatcher"
 REPO = "https://github.com/AstronomyAcres/CloudWatcher"
 
 HEATER_MODES = ("normal", "impulse", "impulse_hold", "no_data")
+RAIN_CONDITIONS = ("dry", "wet", "rain", "unknown")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class Entity: # pylint: disable=too-many-instance-attributes
     field: str = "value"                # field of the published JSON
     suffix: str = ""                    # unique id / topic suffix, for a 2nd entity
     options: Optional[Tuple[str, ...]] = None
+    component: str = "sensor"           # or "binary_sensor"
+    template: Optional[str] = None      # value_template, instead of the field's value
 
 
 def _temp(name: str, icon: str = "mdi:thermometer", **kwargs) -> Entity:
@@ -62,6 +65,14 @@ ENTITIES: Dict[str, Tuple[Entity, ...]] = {
     # Rain sensor
     'rain_mvolt': ( Entity("Rain sensor voltage", "voltage", "mV", "mdi:weather-rainy", 0), ),
     'rain_temp':  ( _temp("Rain sensor temperature", "mdi:thermometer-water"), ),
+    # Rain condition: Lunatico's four, and on / off for automations ( unknown: unknown )
+    'rain_state': ( Entity("Rain condition", "enum", None, "mdi:weather-pouring", None,
+                           state_class=None, options=RAIN_CONDITIONS),
+                    Entity("Rain", "moisture", None, None, None, state_class=None,
+                           component="binary_sensor", suffix="_detected",
+                           template="{% if value_json.value in ('wet', 'rain') %}ON"
+                                    "{% elif value_json.value == 'dry' %}OFF"
+                                    "{% else %}None{% endif %}") ),
     # Wind
     'wind':       ( Entity("Wind speed", "wind_speed", "km/h", "mdi:weather-windy", 1), ),
     'gust':       ( Entity("Wind gust", "wind_speed", "km/h", "mdi:weather-windy-variant", 1), ),
@@ -86,6 +97,9 @@ ENTITIES: Dict[str, Tuple[Entity, ...]] = {
 VARIANTS = {
     ('hum', 'low_res'):      { 'precision': 0 },
     ('hum_temp', 'low_res'): { 'precision': 0 },
+    # A Hydreon's two levels are no voltage worth a graph: diagnostic only
+    ('rain_mvolt', 'hydreon'): { 'name': "Rain sensor signal (Hydreon)",
+                                 'category': "diagnostic" },
 }
 
 
@@ -141,7 +155,7 @@ class Discovery: # pylint: disable=too-many-instance-attributes,too-few-public-m
             'name': entity.name,
             'unique_id': f"{self.node}_{key}{entity.suffix}",
             'state_topic': f"{self.topic}/{key}",
-            'value_template': f"{{{{ value_json.{entity.field} }}}}",
+            'value_template': entity.template or f"{{{{ value_json.{entity.field} }}}}",
             'availability_topic': self.availability_topic,
             'expire_after': self.expire_after,
             'device': device,
@@ -171,7 +185,8 @@ class Discovery: # pylint: disable=too-many-instance-attributes,too-few-public-m
             for i, entity in enumerate(ENTITIES.get(key, ())):
                 if i == 0 and (key, sources.get(key)) in VARIANTS:
                     entity = replace(entity, **VARIANTS[(key, sources.get(key))])
-                topic = f"{self.prefix}/sensor/{self.node}/{key}{entity.suffix}/config"
+                topic = (f"{self.prefix}/{entity.component}/{self.node}/"
+                         f"{key}{entity.suffix}/config")
                 cfg = self.config(key, entity, device)
                 if self.sent.get(topic) != cfg:
                     self.publish_topic(topic, cfg, True)

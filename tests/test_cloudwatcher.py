@@ -294,6 +294,35 @@ class DecodingTest(Sleepless):
         with mock.patch.object(cw, "serial", FakeSerial({b"B!": [block]})):
             self.assertEqual(cw.get_version()['version']['value'], 5.89)
 
+    def test_rain_ntc_open_or_shorted(self):
+        """A Hydreon adapter leaves the rain NTC open: raw 1023, no reading"""
+        cw = make_cw()
+        self.assertIsNone(cw.process_5(blk("!5       1023")))
+        self.assertIsNone(cw.process_5(blk("!5          0")))
+        self.assertIn('rain_temp', cw.process_5(blk("!5        600")))
+        cw.serial = FakeSerial({b"C!": [blk("!6        950"), blk("!5       1023")]})
+        values = cw.get_values()
+        self.assertNotIn('rain_temp', values)
+        self.assertIn('zvolt', values)
+
+    def test_rain_limits(self):
+        limits = cf.RainLimits()
+        for value, condition in ((3200, "dry"), (3500, "dry"), (3199, "wet"), (2800, "wet"),
+                                 (2799, "rain"), (950, "rain"), (40, "rain"), (39, "unknown"),
+                                 (0, "unknown"), (8000, "dry"), (8001, "unknown"),
+                                 (None, "unknown")):
+            with self.subTest(value=value):
+                self.assertEqual(limits.condition(value), condition)
+        hydreon = cf.RainLimits(dry=1500, wet=1400, unknown_below=100)
+        self.assertEqual([hydreon.condition(v) for v in (2000, 1450, 500, 50)],
+                         ["dry", "wet", "rain", "unknown"])
+        self.assertEqual(set(cf.RAIN_CONDITIONS), {"dry", "wet", "rain", "unknown"})
+
+    def test_rain_limits_order(self):
+        for dry, wet, unknown in ((2800, 3200, 40), (3200, 3200, 40), (3200, 2800, 2800)):
+            with self.subTest(limits=(dry, wet, unknown)), self.assertRaises(ValueError):
+                cf.RainLimits(dry=dry, wet=wet, unknown_below=unknown)
+
     def test_rain_voltage(self):
         res = make_cw().process_R(blk("!R       3300"))['rain_mvolt']
         self.assertEqual((res['value'], res['name'], res['unit']),

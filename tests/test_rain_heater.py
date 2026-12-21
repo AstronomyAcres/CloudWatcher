@@ -155,6 +155,15 @@ class ImpulseTest(unittest.TestCase):
             heater.update(10, 15, 20, now)
         self.assertEqual(heater.mode, cf.HEATER_NORMAL)
 
+    def test_unknown_limit_is_configurable(self):
+        """e.g. --rain-unknown 100: a reading of 60 is a sensor error, not rain"""
+        heater = cf.RainHeater(cf.RainHeaterConfig(unknown_below=100))
+        for now in range(0, 1201, 10):
+            heater.update(10, 15, 60, now)
+        self.assertEqual(heater.mode, cf.HEATER_NORMAL)
+        heater.update(10, 15, 100, 1210)
+        self.assertEqual(heater.wet_since, 1210)
+
     def test_missing_rain_value_keeps_wet_time(self):
         heater = cf.RainHeater()
         self.run_wet(heater, 300)
