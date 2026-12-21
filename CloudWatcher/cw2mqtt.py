@@ -87,6 +87,9 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.sky_model = sky_model
         self.heater = heater
         self.clock = time.monotonic     # seconds, for the heater control
+        # None: not known yet; "device": read with M!; "defaults": M! not supported
+        self.constants = None
+        self.constants_failures = 0
         self.lists = {}
         self.cloud_list = []
         self.timeouts = {}      # command name -> consecutive timeouts
@@ -100,8 +103,9 @@ class Bridge: # pylint: disable=too-many-instance-attributes
     def startup(self):
         """Reset the device's RS232 buffers, then publish its static information, retained"""
         self.cw.reset_serial_buffers()
-        for getter in (self.cw.get_serial, self.cw.get_version, self.cw.get_constants):
+        for getter in (self.cw.get_serial, self.cw.get_version):
             self.send(getter(), retain=True)
+        self.read_constants()
         if self.heater:
             # carry on from the device's current heater power
             pwm = self.cw.get_pwm().get('pwm')
@@ -109,6 +113,32 @@ class Bridge: # pylint: disable=too-many-instance-attributes
                 self.heater.power = self.heater.clamp(pwm["value"])
             print(f"Rain heater control on: {self.heater.config}, "
                   f"starting at {self.heater.power:.1f} %", flush=True)
+
+    def read_constants(self):
+        """
+        Read the electrical constants ( M! ), which the rain sensor and supply
+        voltage conversions use. A timeout is retried every cycle; a reply without
+        constants means the firmware has no M! ( before 3.xx ): the defaults apply.
+        """
+        if self.constants:
+            return
+        res = self.cw.get_constants()
+        if self.cw.constants_read:
+            self.constants = "device"
+            self.send(res, retain=True)
+            print("Electrical constants read from the device", flush=True)
+        elif not self.cw.errors:
+            self.constants = "defaults"
+            print("The device does not report its electrical constants: using the defaults",
+                  flush=True)
+        else:
+            if not self.constants_failures:
+                print("Could not read the electrical constants: retrying every cycle",
+                      flush=True)
+            self.constants_failures += 1
+            return
+        if self.constants_failures:
+            print(f"( after {self.constants_failures} failed attempts )", flush=True)
 
     def poll(self) -> dict:
         """Read every sensor 5 times; returns the latest reading of each key"""
@@ -154,6 +184,7 @@ class Bridge: # pylint: disable=too-many-instance-attributes
 
     def cycle(self) -> dict:
         """One full read / average / publish cycle; returns the status dict"""
+        self.read_constants()
         last = self.poll()
         now = math.floor(time.time())
 
@@ -195,9 +226,11 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         """Run one step of the rain sensor heater control and set the heater power"""
         if not self.heater:
             return
+        # Without the constants, the rain sensor temperature may be wrong
+        rain_temp = last['rain_temp']['value'] if 'rain_temp' in last and self.constants else None
         power = self.heater.update(
             self.ambient(last),
-            last['rain_temp']['value'] if 'rain_temp' in last else None,
+            rain_temp,
             last['rain_freq']['value'] if 'rain_freq' in last else None,
             self.clock())
         reply = self.cw.set_pwm(round(power * 1023 / 100))

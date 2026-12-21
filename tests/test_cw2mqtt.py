@@ -106,6 +106,9 @@ class BasicUnitTest(BridgeTestCase):
 
     def test_cycle_sends_no_resets(self):
         bridge, _ = self.make_bridge(FULL)
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        bridge.cw.serial.written.clear()
         self.cycles(bridge)
         written = bridge.cw.serial.written
         self.assertNotIn(b"z!", written)
@@ -210,6 +213,68 @@ class SilentCommandTest(BridgeTestCase):
         bridge.cw.serial.dead = True
         self.cycles(bridge, 2)
         self.assertEqual(bridge.skip, {})
+
+
+class ConstantsTest(BridgeTestCase):
+    """The electrical constants ( M! ) are read until they are known"""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(cf, "REPLY_TIMEOUT", 0.01)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_read_at_startup(self):
+        bridge, rec = self.make_bridge(BASIC)
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        self.assertEqual(bridge.constants, "device")
+        self.assertEqual(rec.last('rain_beta')['value'], 3450)
+        self.cycles(bridge, 2)
+        self.assertEqual(bridge.cw.serial.written.count(b"M!"), 1)
+
+    def test_retried_after_timeout(self):
+        bridge, rec = self.make_bridge(BASIC)
+        bridge.cw.serial.silent.add(b"M!")
+        with redirect_stdout(io.StringIO()) as out:
+            bridge.startup()
+            for _ in range(2):
+                bridge.cycle()
+        self.assertIsNone(bridge.constants)
+        self.assertEqual(out.getvalue().count("Could not read the electrical constants"), 1)
+        bridge.cw.serial.silent.clear()
+        self.cycles(bridge)
+        self.assertEqual(bridge.constants, "device")
+        self.assertEqual(bridge.cw.serial.written.count(b"M!"), 4)
+        self.assertTrue([c for c in rec.calls if c[0] == 'zener_voltage' and c[2] is True])
+        self.cycles(bridge)
+        self.assertEqual(bridge.cw.serial.written.count(b"M!"), 4)
+
+    def test_old_firmware_uses_defaults(self):
+        """Firmware before 3.xx answers M! with a handshake only"""
+        responses = dict(BASIC)
+        del responses[b"M!"]
+        bridge, rec = self.make_bridge(responses)
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        self.cycles(bridge)
+        self.assertEqual(bridge.constants, "defaults")
+        self.assertEqual(bridge.cw.serial.written.count(b"M!"), 1)
+        self.assertNotIn('zener_voltage', rec.keys())
+
+    def test_heater_waits_for_constants(self):
+        bridge, rec = self.make_bridge(BASIC)
+        bridge.cw.serial.silent.add(b"M!")
+        bridge.cw.serial.pwm = 900
+        bridge.heater = cf.RainHeater()
+        with redirect_stdout(io.StringIO()):
+            bridge.startup()
+        self.cycles(bridge)
+        self.assertEqual(rec.last('heater')['mode'], 'no_data')
+        self.assertEqual(bridge.cw.serial.pwm, round(10 * 1023 / 100))
+        bridge.cw.serial.silent.clear()
+        self.cycles(bridge)
+        self.assertEqual(rec.last('heater')['mode'], 'normal')
 
 
 class HeaterBridgeTest(BridgeTestCase):

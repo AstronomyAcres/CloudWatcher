@@ -109,6 +109,8 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         self.errors = 0
         self.wind_sensor = wind_sensor
         self.has8 = False
+        # True once the electrical constants were read from the device ( M! )
+        self.constants_read = False
         self.hasl = hasl
         # (value, time.time()) of the last valid reading, or None
         self.rh_temp = None
@@ -379,6 +381,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         self.constants.rain_beta               =   256 * raw[6] + raw[7]
         self.constants.rain_res_at_25          = ( 256 * raw[8] + raw[9] ) / 10
         self.constants.rain_pull_up_resistance = ( 256 * raw[10] + raw[11] ) / 10
+        self.constants_read = True
 
         return [
             { "zener_voltage": { 'name': 'Zener Constant',
