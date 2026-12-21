@@ -8,10 +8,10 @@ application of the protocol spec that they crashed at the first variation in
 response from the CloudWatcher device, whether that was due to communication
 error, or due to a different configuration from the original authors own unit.
 
-The approach of this library is to process the received bytes based on the 
+The approach of this library is to process the received bytes based on the
 leading character of each block, and ignoring anything that is unexpected
 or unknown.  This approach, in my opinion, is especially critical since
-the CloudWatcher device may be responsible for the safety of your 
+the CloudWatcher device may be responsible for the safety of your
 ( potentially expensive ) equipment.
 
 ## Syntax Help:
@@ -151,6 +151,25 @@ systemctl status cloudwatcher@ttyUSB0
   - Note: Again, use the correct port, in place of `ttyUSB0`
 
 
+
+## Upgrading from 1.0:
+Two defaults changed, and they change published values. To keep the 1.0
+values, add these to `OPTS` in `/etc/default/cloudwatcher`:
+- `-s 22`: the MPSAS reference was 22, it is now Lunatico's 19.6
+  ( `mpsas` reads 2.4 lower ).
+- `-k 43 50 20 30 80 0 0`: the sky model was fixed to these values, it is
+  now Lunatico's linear `33 0 0 0 0 0 0` ( `clouds` changes ).
+
+Other changes visible on MQTT:
+- `rain_freq` is labelled `Rain Sensor Frequency` in `Hz` ( was a voltage in
+  `mV`; the value is the same ).
+- `<topic>/heater` is new, published only with `--heater`.
+- `gust`, `clouds`, `dewpt` and `dew_delta` are only published when their
+  readings are available in that cycle.
+- `hum` is limited to 0..100 %, and readings of an RH sensor that reports an
+  error or an impossible temperature are dropped.
+- Serial number, firmware version and constants are always retained.
+- Without `-b`, the readings are printed instead of published.
 
 ## Tests:
 The tests use a simulated CloudWatcher on a fake serial port, so no hardware

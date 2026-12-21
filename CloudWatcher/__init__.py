@@ -1,6 +1,6 @@
 '''
 Packet processing functions for cw2mqtt
-See: https://github.com/linuxkidd/cw2mqtt
+See: https://github.com/AstronomyAcres/CloudWatcher
 '''
 
 __version__ = "1.1.0"
