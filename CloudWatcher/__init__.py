@@ -452,10 +452,15 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
                          "unit": "%" } }
 
     def process_q(self, packet: bytes):
-        """Temperature of Atmospheric Pressure Sensor"""
+        """
+        Temperature of Atmospheric Pressure Sensor, in 1/100 degC.
+        The firmware sends it as an unsigned 16 bit value: below 0 degC it wraps
+        ( -5.76 degC arrives as 64960 ), so read it as two's complement.
+        """
         raw = int(str(packet[2:],"ascii").strip())
+        val = raw - 65536 if raw >= 32768 else raw
         return { 'atm_temp': { 'raw': raw, 'name': 'Temperature at Atm Press Sensor',
-                             'value': round( raw / 100, 1 ), 'unit': 'degC' } }
+                             'value': round( val / 100, 1 ) + 0.0, 'unit': 'degC' } }
 
     def process_R(self, packet: bytes):
         """

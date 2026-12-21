@@ -323,6 +323,15 @@ class DecodingTest(Sleepless):
             with self.subTest(limits=(dry, wet, unknown)), self.assertRaises(ValueError):
                 cf.RainLimits(dry=dry, wet=wet, unknown_below=unknown)
 
+    def test_atm_temp_below_zero(self):
+        """Seen on obs2: below 0 degC the reading wraps to 65536 - n"""
+        cw = make_cw()
+        for block, value in (("!q       1970", 19.7), ("!q          4", 0.0),
+                             ("!q      64960", -5.8), ("!q      65535", 0.0),
+                             ("!q      64184", -13.5), ("!q       -576", -5.8)):
+            with self.subTest(block=block):
+                self.assertEqual(cw.process_q(blk(block))['atm_temp']['value'], value)
+
     def test_rain_voltage(self):
         res = make_cw().process_R(blk("!R       3300"))['rain_mvolt']
         self.assertEqual((res['value'], res['name'], res['unit']),
