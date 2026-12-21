@@ -33,4 +33,30 @@ jobs:
     - name: Analysing the code with pylint
       if: matrix.python-version == '3.13'
       run: |
-        pylint $(git ls-files '*.py')
+        # esphome/ needs ESPHome installed: see the esphome job
+        pylint $(git ls-files '*.py' ':!esphome/')
+
+  esphome:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+    - name: Install dependencies
+      run: pip install esphome pylint
+    - name: Pylint
+      run: pylint --disable=duplicate-code $(git ls-files 'esphome/*.py')
+    - name: Compile the examples ( both include cloudwatcher.yaml )
+      working-directory: esphome
+      run: |
+        {
+          echo 'wifi_ssid: "test"'
+          echo 'wifi_password: "testtest"'
+          echo "api_key: \"$(openssl rand -base64 32)\""
+          echo 'ota_password: "test"'
+          echo 'mqtt_username: "test"'
+          echo 'mqtt_password: "test"'
+        } > secrets.yaml
+        esphome compile cloudwatcher-mqtt.yaml
+        esphome compile cloudwatcher-c3.yaml

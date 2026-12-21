@@ -1,0 +1,136 @@
+# CloudWatcher on an ESP32, for Home Assistant. See README.md in this folder.
+#
+# Wi-Fi details go in secrets.yaml, next to this file:
+#   wifi_ssid: "..."
+#   wifi_password: "..."
+#   api_key: "..."        # openssl rand -base64 32
+#   ota_password: "..."
+
+substitutions:
+  name: cloudwatcher
+  friendly_name: CloudWatcher
+  # UART pins to the MAX3232. 16 and 17 are free on an ESP32-WROOM, not on boards with
+  # PSRAM ( WROVER ). Do not use the pins of the USB port ( 1 and 3 ).
+  tx_pin: GPIO17      # to the MAX3232's TTL input ( T1IN )
+  rx_pin: GPIO16      # from the MAX3232's TTL output ( R1OUT )
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+external_components:
+  # From a copy of this repository. Or, without one:
+  # - source: github://AstronomyAcres/cloudwatcher-serial2mqtt-py@main
+  - source:
+      type: local
+      path: components
+    components: [cloudwatcher]
+
+logger:               # on the USB port
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+api:
+  encryption:
+    key: !secret api_key
+  # Keep running ( and controlling the heater ) while Home Assistant is away
+  reboot_timeout: 0s
+
+uart:
+  id: cloudwatcher_uart
+  tx_pin: ${tx_pin}
+  rx_pin: ${rx_pin}
+  baud_rate: 9600
+
+cloudwatcher:
+  uart_id: cloudwatcher_uart
+  elevation: 0                          # -e  meters, for the sea level pressure
+  interval: 15s                         # -i
+  anemometer: black                     # -a  black or gray
+  sqm_reference: 19.6                   # -s
+  sky_model: [33, 0, 0, 0, 0, 0, 0]     # -k
+
+  rain_sensor: capacitive               # --rain-sensor  capacitive or hydreon
+  rain_dry: 3072                        # --rain-dry     for hydreon: from a calibration,
+  rain_wet: 2800                        # --rain-wet     or remove both until you have one
+  rain_unknown: 40                      # --rain-unknown
+
+  heater: false                         # --heater       not with hydreon
+  heater_low: [0, 6]                    # --heater-low   TEMP, DELTA
+  heater_high: [20, 4]                  # --heater-high  TEMP, DELTA
+  heater_min: 10                        # --heater-min
+  heater_impulse: [10, 60, 600]         # --heater-impulse  TEMP, DURATION, CYCLE
+
+# Remove the sensors your unit does not have: they would stay "unknown"
+sensor:
+  - platform: cloudwatcher
+    skyir:
+      name: Sky IR temperature
+    clouds:
+      name: Sky temperature (corrected)
+    hum_temp:
+      name: Ambient temperature (RH sensor)
+    ambir:
+      name: Ambient temperature (IR sensor)
+    hum:
+      name: Humidity
+    dewpt:
+      name: Dew point
+    dew_delta:
+      name: Dew point margin
+    abspress:
+      name: Absolute pressure
+    relpress:
+      name: Sea level pressure
+    atm_temp:
+      name: Pressure sensor temperature
+    wind:
+      name: Wind speed
+    gust:
+      name: Wind gust
+    rain_freq:
+      name: Rain sensor frequency
+    rain_temp:                          # not with hydreon
+      name: Rain sensor temperature
+    mpsas:                              # the new light sensor
+      name: Sky quality (MPSAS)
+    # light:                            # the old light sensor
+    #   name: Sky brightness (LDR)
+    # ntc_temp:                         # old units
+    #   name: Ambient temperature (NTC)
+    zvolt:
+      name: Supply voltage
+    # With heater: true
+    # heater:
+    #   name: Rain heater power
+    # heater_target:
+    #   name: Rain heater target
+
+text_sensor:
+  - platform: cloudwatcher
+    rain_state:
+      name: Rain condition
+    serial:
+      name: Serial number
+    version:
+      name: Firmware version
+    # heater_mode:                      # with heater: true
+    #   name: Rain heater mode
+
+binary_sensor:
+  - platform: cloudwatcher
+    rain:
+      name: Rain
+    connection:
+      name: CloudWatcher connection

@@ -235,6 +235,11 @@ sensor becomes unavailable when it has not reported for 5 update intervals
 `online` / `offline` to `<topic>/availability`, also without
 `--ha-discovery`.
 
+## ESP32 / ESPHome:
+The same can run on an ESP32 wired to the CloudWatcher's serial port, without a
+computer: see [esphome/](esphome/README.md) for the component, example configs and
+wiring.
+
 ## Installation:
 ```
 git clone https://github.com/AstronomyAcres/cloudwatcher-serial2mqtt-py.git
@@ -326,3 +331,4 @@ is needed:
 ```
 make test
 ```
+With a C++20 compiler they also compare the ESPHome component with the Python version.

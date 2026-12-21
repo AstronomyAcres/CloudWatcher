@@ -1,0 +1,24 @@
+# CloudWatcher on an ESP32-C3 SuperMini, small enough for inside the CloudWatcher's case.
+# See "Inside the CloudWatcher" in README.md. Options and sensors are those of the file
+# included below: set them there, or here to override them.
+
+substitutions:
+  # Not GPIO20 / 21: the C3 prints its boot messages there, and the CloudWatcher would get
+  # them. Not GPIO2, 8 and 9 either: they select how the C3 starts.
+  rx_pin: GPIO3       # from the MAX3232's TTL output ( R1OUT )
+  tx_pin: GPIO4       # to the MAX3232's TTL input ( T1IN )
+
+packages:
+  # With the MQTT messages of cw2mqtt.py: cloudwatcher-mqtt.yaml
+  base: !include cloudwatcher.yaml
+
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG        # the USB-C port
+
+# Some SuperMini boards only connect reliably at a lower power:
+# wifi:
+#   output_power: 8.5dB

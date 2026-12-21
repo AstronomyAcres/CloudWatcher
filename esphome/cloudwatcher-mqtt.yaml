@@ -1,0 +1,37 @@
+# As cloudwatcher.yaml, and publishes the MQTT messages of cw2mqtt.py: same topics, same JSON.
+# Also needs mqtt_username and mqtt_password in secrets.yaml.
+
+substitutions:
+  topic: cloudwatcher                   # -t  the MQTT topic prefix
+  broker: 192.168.1.10                  # -b
+
+packages:
+  base: !include cloudwatcher.yaml
+
+mqtt:
+  broker: ${broker}
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  # ESPHome's own messages; the readings go to ${topic}
+  topic_prefix: ${topic}/esphome
+  birth_message:
+    topic: ${topic}/availability
+    payload: online
+    retain: true
+  will_message:
+    topic: ${topic}/availability
+    payload: offline
+    retain: true
+  # Home Assistant gets the sensors through api: already. To use MQTT discovery instead
+  # ( --ha-discovery ), set this to true and take the device out of the ESPHome integration.
+  discovery: false
+  # discovery_prefix: homeassistant     # --ha-prefix
+  reboot_timeout: 0s
+
+time:
+  # Sets the clock, for the epoch in the messages
+  - platform: sntp
+
+cloudwatcher:
+  topic: ${topic}
+  retain: false                         # -r
