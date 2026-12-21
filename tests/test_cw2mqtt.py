@@ -14,10 +14,18 @@ from tests.fake_serial import FakeSerial, BASIC, FULL, blk
 class Recorder:
     """Collects what the bridge publishes"""
     def __init__(self):
-        self.calls = []
+        self.calls = []         # readings: ( key, payload, retain )
+        self.topics = []        # other topics: ( topic, payload, retain )
+        self.log = []           # everything, in order: key or topic
 
     def __call__(self, key, payload, retain=None):
         self.calls.append((key, json.loads(json.dumps(payload)), retain))
+        self.log.append(key)
+
+    def publish_topic(self, topic, payload, retain):
+        """Publish to a full topic"""
+        self.topics.append((topic, json.loads(json.dumps(payload)), retain))
+        self.log.append(topic)
 
     def keys(self):
         """Published keys, in order"""
@@ -419,34 +427,115 @@ class MainTest(unittest.TestCase):
         self.assertIn(mock.call(cw2mqtt.signal.SIGTERM, cw2mqtt.signal_handler),
                       handlers.call_args_list)
 
-    def test_mqtt_publisher_runs_network_loop(self):
+    @staticmethod
+    def mqtt_publisher(retain=False):
+        """MqttPublisher on a mock paho client; returns ( publisher, client, constructor )"""
         import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
         client = mock.MagicMock()
         client.publish.return_value.rc = mqtt.MQTT_ERR_SUCCESS
         with mock.patch.object(mqtt, "Client", return_value=client) as ctor:
-            publish = cw2mqtt.make_mqtt_publisher("broker.local", "cw", retain=False)
+            publisher = cw2mqtt.make_mqtt_publisher("broker.local", "cw", retain=retain)
+        return publisher, client, ctor
+
+    @staticmethod
+    def connack(name="Success"):
+        """A paho 2.x CONNACK reason code"""
+        from paho.mqtt.packettypes import PacketTypes # pylint: disable=import-outside-toplevel
+        from paho.mqtt.reasoncodes import ReasonCode # pylint: disable=import-outside-toplevel
+        return ReasonCode(PacketTypes.CONNACK, name)
+
+    def connect(self, publisher, client, name="Success"):
+        with redirect_stdout(io.StringIO()):
+            publisher.on_connect(client, None, {}, self.connack(name), None)
+
+    def test_mqtt_publisher_runs_network_loop(self):
+        publisher, client, ctor = self.mqtt_publisher()
         # no fixed client id: several instances can share a broker
         self.assertEqual(ctor.call_args.args[1:], ())
         self.assertNotIn("client_id", ctor.call_args.kwargs)
+        client.will_set.assert_called_once_with("cw/availability", "offline", retain=True)
         client.connect_async.assert_called_once_with("broker.local", port=1883)
         client.loop_start.assert_called_once()
         client.reconnect_delay_set.assert_called_once()
 
-        publish("skyir", {"value": 1})
+        self.connect(publisher, client)
+        client.publish.assert_called_with("cw/availability", "online", retain=True)
+        publisher("skyir", {"value": 1})
         client.publish.assert_called_with("cw/skyir", '{"value": 1}', retain=False)
-        publish("serial", {"value": "1"}, True)
+        publisher("serial", {"value": "1"}, True)
         client.publish.assert_called_with("cw/serial", '{"value": "1"}', retain=True)
+        publisher.publish_topic("ha/sensor/x/config", {"name": "X"}, True)
+        client.publish.assert_called_with("ha/sensor/x/config", '{"name": "X"}', retain=True)
 
-    def test_on_connect_does_not_raise(self):
-        import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
-        client = mock.MagicMock()
-        with mock.patch.object(mqtt, "Client", return_value=client):
-            cw2mqtt.make_mqtt_publisher("broker.local", "cw", retain=False)
+    def test_retained_sent_again_on_connect(self):
+        """Retained messages published while disconnected are not lost"""
+        publisher, client, _ = self.mqtt_publisher()
+        publisher("serial", {"value": "1234"}, True)
+        publisher("skyir", {"value": -15})                       # not retained: dropped
+        publisher.publish_topic("ha/sensor/x/config", {"name": "X"}, True)
+        client.publish.assert_not_called()
+
+        self.connect(publisher, client)
+        sent = [c.args for c in client.publish.call_args_list]
+        self.assertEqual(sent, [("cw/availability", "online"),
+                                ("cw/serial", '{"value": "1234"}'),
+                                ("ha/sensor/x/config", '{"name": "X"}')])
+        # and again after a reconnect, e.g. a broker restart
+        client.publish.reset_mock()
         with redirect_stdout(io.StringIO()):
-            client.on_connect(client, None, {}, 0, None)     # paho 2.x
-            client.on_connect(client, None, {}, 0)           # paho 1.x
-            client.on_disconnect(client, None, {}, 0, None)
+            publisher.on_disconnect(client, None, {}, 0, None)
+        publisher("serial", {"value": "1234"}, True)             # while disconnected
+        client.publish.assert_not_called()
+        self.connect(publisher, client)
+        self.assertEqual(client.publish.call_count, 3)
 
+    def test_retain_option(self):
+        publisher, client, _ = self.mqtt_publisher(retain=True)
+        self.connect(publisher, client)
+        publisher("skyir", {"value": 1})
+        client.publish.assert_called_with("cw/skyir", '{"value": 1}', retain=True)
+
+    def test_failed_connect(self):
+        publisher, client, _ = self.mqtt_publisher()
+        self.connect(publisher, client, "Not authorized")
+        self.assertFalse(publisher.connected.is_set())
+        client.publish.assert_not_called()
+
+    def test_paho_1_callbacks(self):
+        publisher, client, _ = self.mqtt_publisher()
+        with redirect_stdout(io.StringIO()):
+            publisher.on_connect(client, None, {}, 5)            # 1.x: refused
+            self.assertFalse(publisher.connected.is_set())
+            publisher.on_connect(client, None, {}, 0)            # 1.x: ok
+            self.assertTrue(publisher.connected.is_set())
+            publisher.on_disconnect(client, None, 0)
+
+    def test_close_announces_offline(self):
+        publisher, client, _ = self.mqtt_publisher()
+        self.connect(publisher, client)
+        publisher.close()
+        client.publish.assert_called_with("cw/availability", "offline", retain=True)
+        client.disconnect.assert_called_once()
+        client.loop_stop.assert_called_once()
+
+    def test_ha_discovery_off_by_default(self):
+        self.assertIsNone(self.run_main([]).discovery)
+
+    def test_ha_discovery_options(self):
+        with redirect_stdout(io.StringIO()):
+            disc = self.run_main(["--ha-discovery", "-t", "obs/roof", "-i", "60"]).discovery
+        self.assertEqual((disc.prefix, disc.name, disc.node, disc.expire_after),
+                         ("homeassistant", "CloudWatcher roof", "obs_roof", 300))
+        disc = self.run_main(["--ha-discovery", "--ha-prefix", "ha", "--ha-name", "Roof"]
+                             ).discovery
+        self.assertEqual((disc.prefix, disc.name, disc.expire_after), ("ha", "Roof", 120))
+
+    def test_main_closes_publisher(self):
+        publisher = mock.MagicMock()
+        with mock.patch.object(cw2mqtt, "make_mqtt_publisher", return_value=publisher):
+            self.run_main(["-b", "broker.local"])
+        publisher.wait_connected.assert_called_once()
+        publisher.close.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

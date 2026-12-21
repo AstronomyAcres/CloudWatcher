@@ -111,6 +111,8 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         self.has8 = False
         # True once the electrical constants were read from the device ( M! )
         self.constants_read = False
+        # Which variant of a sensor produced a reading, e.g. {'hum': 'high_res'}
+        self.sources = {}
         self.hasl = hasl
         # (value, time.time()) of the last valid reading, or None
         self.rh_temp = None
@@ -310,6 +312,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         raw = min([max([raw,1]),1022])
         if self.has8:
             return None
+        self.sources['light'] = 'ldr'
         return { 'light': { 'raw': raw, 'name': 'Ambient Light', 'unit': 'kOhm',
                             'value': round(self.constants.ldr_pull_up_resistance
                                            / ( ( 1023 / raw ) - 1 ), 1) } }
@@ -338,6 +341,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         """
 
         self.has8 = True
+        self.sources['mpsas'] = 'mpsas'
         raw = int(str(packet[2:], "ascii").strip())
         mpsas = self.constants.sky_quality_refernce - ( 2.5 * math.log( 250000 / raw, 10 ))
         if temp == -999:
@@ -354,6 +358,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
             # sensor error
             return None
         rh_val = min(max(raw * 125 / 100 - 6, 0), 100)
+        self.sources['hum'] = 'low_res'
         return { 'hum': { 'raw': raw, 'name': 'Humidity', 'value': round( rh_val, 1 ),
                          'unit': '%' } }
 
@@ -363,6 +368,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         if not self.rh_sensor_valid:
             return None
         rh_val = min(max(raw * 125 / 65536 - 6, 0), 100)
+        self.sources['hum'] = 'high_res'
         return { 'hum': { 'raw': raw, 'name': 'Humidity',
                          'value': round( rh_val, 1 ), 'unit': '%' } }
 
@@ -463,6 +469,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         val = ( raw * 1.7572 ) - 46.85
         if not self._set_rh_temp(val):
             return None
+        self.sources['hum_temp'] = 'low_res'
         return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
                           'value': round( val, 1), 'unit': 'degC' } }
 
@@ -472,6 +479,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         val = ( raw * 175.72 / 65536 ) - 46.85
         if not self._set_rh_temp(val):
             return None
+        self.sources['hum_temp'] = 'high_res'
         return { 'hum_temp': { 'raw': raw, 'name': 'Temperature at Humidity Sensor',
                               'value': round( val, 1 ), 'unit': 'degC' } }
 
@@ -497,6 +505,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         wind = raw
         if sensor is None:
             sensor = self.wind_sensor
+        self.sources['wind'] = 'black' if sensor == WIND_BLACK else 'gray'
 
         if sensor == WIND_BLACK:
             if wind != 0:

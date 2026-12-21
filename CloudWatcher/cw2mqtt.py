@@ -5,6 +5,7 @@ by Michael J. Kidd
 https://github.com/linuxkidd/
 
 - Provides decoded packet data to MQTT in JSON format.
+- Home Assistant MQTT discovery ( --ha-discovery ).
 
 Implements CloudWatcher protocol versions 1.0 to 1.4
 
@@ -16,9 +17,11 @@ import math
 import numbers
 import signal
 import sys
+import threading
 import time
 from typing import Optional
 import CloudWatcher as cf
+from CloudWatcher import hass
 
 list_limits = { 'cloud': 21, 'wind': 25 }
 
@@ -72,20 +75,25 @@ def is_reading(entry) -> bool:
 class Bridge: # pylint: disable=too-many-instance-attributes
     """Polls a CloudWatcher and publishes the readings"""
 
-    def __init__(self, cw, publish, interval: int = 15, *,
+    def __init__(self, cw, publish, interval: int = 15, *, # pylint: disable=too-many-arguments
                  sky_model: cf.SkyTemperatureModel = DEFAULT_SKY_MODEL,
-                 heater: Optional[cf.RainHeater] = None):
+                 heater: Optional[cf.RainHeater] = None,
+                 discovery: Optional[hass.Discovery] = None):
         """
         cw:        CloudWatcher instance
         publish:   callable(topic_key, payload_dict, retain_override=None)
         sky_model: sky temperature correction coefficients K1..K7
         heater:    rain sensor heater control, or None to leave the heater alone
+        discovery: Home Assistant discovery, or None
         """
         self.cw = cw
         self.publish = publish
         self.interval = interval
         self.sky_model = sky_model
         self.heater = heater
+        self.discovery = discovery
+        self.info = {}          # 'serial', 'version' of the unit, once read
+        self.pending = None     # messages held back during a cycle
         self.clock = time.monotonic     # seconds, for the heater control
         # None: not known yet; "device": read with M!; "defaults": M! not supported
         self.constants = None
@@ -96,15 +104,22 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.skip = {}          # command name -> cycles left to skip
 
     def send(self, resp: dict, retain=None):
-        """Publish each entry of a response dict"""
+        """Publish each entry of a response dict ( held back during a cycle )"""
         for key, value in resp.items():
-            self.publish(key, value, retain)
+            if self.pending is not None:
+                self.pending.append((key, value, retain))
+            else:
+                self.publish(key, value, retain)
 
     def startup(self):
         """Reset the device's RS232 buffers, then publish its static information, retained"""
         self.cw.reset_serial_buffers()
-        for getter in (self.cw.get_serial, self.cw.get_version):
-            self.send(getter(), retain=True)
+        for key, getter in (('serial', self.cw.get_serial), ('version', self.cw.get_version)):
+            res = getter()
+            entry = res.get(key)
+            if isinstance(entry, dict) and entry.get('value') not in (None, ""):
+                self.info[key] = entry['value']
+            self.send(res, retain=True)
         self.read_constants()
         if self.heater:
             # carry on from the device's current heater power
@@ -184,6 +199,15 @@ class Bridge: # pylint: disable=too-many-instance-attributes
 
     def cycle(self) -> dict:
         """One full read / average / publish cycle; returns the status dict"""
+        self.pending = []
+        try:
+            return self._cycle()
+        finally:
+            pending, self.pending = self.pending, None
+            for key, value, retain in pending:
+                self.publish(key, value, retain)
+
+    def _cycle(self) -> dict:
         self.read_constants()
         last = self.poll()
         now = math.floor(time.time())
@@ -210,6 +234,9 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.update_dewpoint(last, now)
         self.update_heater(last, now)
         self.send({ 'status': last })
+        if self.discovery:
+            # sent before this cycle's readings, which are held back until now
+            self.discovery.update(list(last), self.info, self.cw.sources)
         return last
 
     def ambient(self, last: dict) -> Optional[float]:
@@ -300,48 +327,122 @@ class Bridge: # pylint: disable=too-many-instance-attributes
             self.stop_heater()
 
 
+class MqttPublisher: # pylint: disable=too-many-instance-attributes
+    """
+    Publishes to an MQTT broker, connecting in the background ( paho reconnects
+    by itself ). Retained messages are kept and sent again on every
+    (re)connect, so they are not lost when published while disconnected, or
+    when the broker restarts. <topic>/availability is "online" while
+    connected, and "offline" after close() or, through the broker's last
+    will, when the connection is lost.
+    """
+
+    def __init__(self, broker: str, topic: str, retain: bool, port: int = 1883):
+        import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
+        self.mqtt = mqtt
+        self.broker = broker
+        self.topic = topic.rstrip("/")
+        self.retain = retain
+        self.availability = f"{self.topic}/availability"
+        self.retained = {}
+        self.lock = threading.Lock()
+        self.connected = threading.Event()
+
+        # An empty client id lets the broker tell several instances apart
+        if hasattr(mqtt, "CallbackAPIVersion"):
+            self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        else:   # paho-mqtt 1.x
+            self.client = mqtt.Client()
+        self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
+        self.client.will_set(self.availability, "offline", retain=True)
+        self.client.reconnect_delay_set(min_delay=1, max_delay=60)
+        self.client.connect_async(broker, port=port)
+        self.client.loop_start()
+
+    def on_connect(self, client, userdata, flags, reason_code, *args): # pylint: disable=unused-argument
+        """Connected: announce availability, send the retained messages again"""
+        print(f"MQTT connected to {self.broker}: {reason_code}", flush=True)
+        failed = getattr(reason_code, "is_failure", reason_code != 0)
+        if failed:
+            return
+        self.connected.set()
+        client.publish(self.availability, "online", retain=True)
+        with self.lock:
+            retained = list(self.retained.items())
+        for topic, text in retained:
+            client.publish(topic, text, retain=True)
+
+    def on_disconnect(self, client, userdata, *args): # pylint: disable=unused-argument
+        """Disconnected: paho reconnects by itself"""
+        self.connected.clear()
+        print(f"MQTT disconnected from {self.broker}: {args}", flush=True)
+
+    def wait_connected(self, timeout: float) -> bool:
+        """Wait up to timeout seconds for the first connection"""
+        return self.connected.wait(timeout)
+
+    def __call__(self, key, payload, retain_override=None):
+        """Publish a reading to <topic>/<key>"""
+        keep = self.retain if retain_override is None else retain_override
+        self.publish_topic(f"{self.topic}/{key}", payload, keep)
+
+    def publish_topic(self, topic: str, payload, retain: bool):
+        """Publish to any topic; a dict payload is sent as JSON"""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        if retain:
+            with self.lock:
+                self.retained[topic] = text
+        if not self.connected.is_set():
+            return      # retained messages go out on connect
+        info = self.client.publish(topic, text, retain=retain)
+        if info.rc != self.mqtt.MQTT_ERR_SUCCESS:
+            print(f"MQTT publish to '{topic}' failed: {self.mqtt.error_string(info.rc)}",
+                  flush=True)
+
+    def close(self):
+        """Announce offline and disconnect"""
+        if self.connected.is_set():
+            info = self.client.publish(self.availability, "offline", retain=True)
+            try:
+                info.wait_for_publish(timeout=2)
+            except (RuntimeError, ValueError):
+                pass
+        self.client.disconnect()
+        self.client.loop_stop()
+
+
+class StdoutPublisher:
+    """Print what would be published, when no broker is given"""
+
+    def __init__(self, topic: str):
+        self.topic = topic.rstrip("/")
+
+    def __call__(self, key, payload, retain_override=None): # pylint: disable=unused-argument
+        """Print a reading"""
+        self.publish_topic(f"{self.topic}/{key}", payload, False)
+
+    def publish_topic(self, topic: str, payload, retain: bool): # pylint: disable=unused-argument
+        """Print a message"""
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        print(f"{topic} {text}", flush=True)
+
+    def close(self):
+        """Nothing to close"""
+
+
 def make_mqtt_publisher(broker: str, topic: str, retain: bool, port: int = 1883):
-    """
-    Connect to the broker in the background (paho reconnects by itself) and
-    return a publish function.
-    """
-    import paho.mqtt.client as mqtt # pylint: disable=import-outside-toplevel
-
-    def on_connect(client, userdata, flags, reason_code, *args): # pylint: disable=unused-argument
-        print(f"MQTT connected to {broker}: {reason_code}", flush=True)
-
-    def on_disconnect(client, userdata, *args): # pylint: disable=unused-argument
-        print(f"MQTT disconnected from {broker}: {args}", flush=True)
-
-    # An empty client id lets the broker tell several instances apart
-    if hasattr(mqtt, "CallbackAPIVersion"):
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-    else:   # paho-mqtt 1.x
-        client = mqtt.Client()
-    client.on_connect = on_connect
-    client.on_disconnect = on_disconnect
-    client.reconnect_delay_set(min_delay=1, max_delay=60)
-    client.connect_async(broker, port=port)
-    client.loop_start()
-
-    def publish(key, payload, retain_override=None):
-        keep = retain if retain_override is None else retain_override
-        info = client.publish(f"{topic}/{key}", json.dumps(payload), retain=keep)
-        if info.rc != mqtt.MQTT_ERR_SUCCESS:
-            print(f"MQTT publish of '{key}' failed: {mqtt.error_string(info.rc)}", flush=True)
-
-    return publish
+    """An MqttPublisher"""
+    return MqttPublisher(broker, topic, retain, port)
 
 
 def make_stdout_publisher(topic: str):
-    """Print what would be published, when no broker is given"""
-    def publish(key, payload, retain_override=None): # pylint: disable=unused-argument
-        print(f"{topic}/{key} {json.dumps(payload)}", flush=True)
-    return publish
+    """A StdoutPublisher"""
+    return StdoutPublisher(topic)
 
 
-def main(argv=None):
-    """Command line entry point"""
+def build_parser() -> argparse.ArgumentParser:
+    """The command line options"""
     parser = argparse.ArgumentParser()
     parser.add_argument("-b", "--broker",   default = "",
                         help="MQTT Broker to publish to ( none: print to stdout )")
@@ -397,39 +498,74 @@ def main(argv=None):
                         default=defaults.dry_threshold,
                         help="Rain sensor voltage ( mV ) at or above which the sensor is dry "
                              + shown(defaults.dry_threshold))
-    args = parser.parse_args(argv)
+    ha_group = parser.add_argument_group(
+        "Home Assistant", "MQTT discovery of the sensors the unit has. Off unless "
+        "--ha-discovery is given.")
+    ha_group.add_argument("--ha-discovery", action="store_true",
+                          help="Publish Home Assistant discovery configs")
+    ha_group.add_argument("--ha-prefix", default="homeassistant",
+                          help="Discovery prefix ( default: %(default)s )")
+    ha_group.add_argument("--ha-name",
+                          help="Device name in Home Assistant ( default: CloudWatcher, plus the "
+                               "last part of the topic, e.g. 'CloudWatcher allsky' )")
+    return parser
 
-    heater_config = None
-    if args.heater:
-        if args.heater_high[0] <= args.heater_low[0]:
-            parser.error("--heater-high TEMP must be above --heater-low TEMP")
-        if not 0 <= args.heater_min <= 100:
-            parser.error("--heater-min must be between 0 and 100")
-        if min(args.heater_impulse) < 0:
-            parser.error("--heater-impulse values cannot be negative")
-        heater_config = cf.RainHeaterConfig(
-            low_temp=args.heater_low[0], low_delta=args.heater_low[1],
-            high_temp=args.heater_high[0], high_delta=args.heater_high[1],
-            min_power=args.heater_min,
-            impulse_temp=args.heater_impulse[0], impulse_duration=args.heater_impulse[1],
-            impulse_cycle=args.heater_impulse[2],
-            dry_threshold=args.rain_dry)
+
+def heater_config_from(args, parser) -> Optional[cf.RainHeaterConfig]:
+    """The heater settings of the command line, or None without --heater"""
+    if not args.heater:
+        return None
+    if args.heater_high[0] <= args.heater_low[0]:
+        parser.error("--heater-high TEMP must be above --heater-low TEMP")
+    if not 0 <= args.heater_min <= 100:
+        parser.error("--heater-min must be between 0 and 100")
+    if min(args.heater_impulse) < 0:
+        parser.error("--heater-impulse values cannot be negative")
+    return cf.RainHeaterConfig(
+        low_temp=args.heater_low[0], low_delta=args.heater_low[1],
+        high_temp=args.heater_high[0], high_delta=args.heater_high[1],
+        min_power=args.heater_min,
+        impulse_temp=args.heater_impulse[0], impulse_duration=args.heater_impulse[1],
+        impulse_cycle=args.heater_impulse[2],
+        dry_threshold=args.rain_dry)
+
+
+def main(argv=None):
+    """Command line entry point"""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    heater_config = heater_config_from(args, parser)
 
     signal.signal(signal.SIGINT, signal_handler)
     signal.signal(signal.SIGTERM, signal_handler)
 
     if args.broker:
         publish = make_mqtt_publisher(args.broker, args.topic, args.retain)
+        if not publish.wait_connected(10):
+            print(f"MQTT broker {args.broker} not reachable yet: retrying in the background",
+                  flush=True)
     else:
         publish = make_stdout_publisher(args.topic)
+
+    discovery = None
+    if args.ha_discovery:
+        discovery = hass.Discovery(publish.publish_topic, args.topic, prefix=args.ha_prefix,
+                                   name=args.ha_name,
+                                   expire_after=max(5 * args.interval, 120))
+        print(f"Home Assistant discovery on: '{discovery.name}', "
+              f"{args.ha_prefix}/sensor/{discovery.node}/...", flush=True)
 
     cw = cf.CloudWatcher(args.port, args.elevation,
                          wind_sensor = cf.WIND_GRAY if args.anemometer == "gray" else cf.WIND_BLACK,
                          sky_quality_reference = args.sqm_reference)
     sky_model = cf.SkyTemperatureModel(*args.sky_model)
     print(f"Sky temperature model: {sky_model}", flush=True)
-    Bridge(cw, publish, args.interval, sky_model=sky_model,
-           heater=cf.RainHeater(heater_config) if heater_config else None).run()
+    try:
+        Bridge(cw, publish, args.interval, sky_model=sky_model,
+               heater=cf.RainHeater(heater_config) if heater_config else None,
+               discovery=discovery).run()
+    finally:
+        publish.close()
 
 if __name__ == "__main__":
     main()

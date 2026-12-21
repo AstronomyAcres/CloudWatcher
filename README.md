@@ -19,7 +19,8 @@ the CloudWatcher device may be responsible for the safety of your
 usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [-t TOPIC]
                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
-                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry MVOLT]
+                  [--heater-impulse TEMP DURATION CYCLE] [--rain-dry MVOLT] [--ha-discovery]
+                  [--ha-prefix HA_PREFIX] [--ha-name HA_NAME]
 
 options:
   -h, --help            show this help message and exit
@@ -57,6 +58,15 @@ rain sensor heater:
                         DURATION seconds; any 0 disables it ( default: 10 60 600 )
   --rain-dry MVOLT      Rain sensor voltage ( mV ) at or above which the sensor is dry ( default:
                         3200 )
+
+Home Assistant:
+  MQTT discovery of the sensors the unit has. Off unless --ha-discovery is given.
+
+  --ha-discovery        Publish Home Assistant discovery configs
+  --ha-prefix HA_PREFIX
+                        Discovery prefix ( default: homeassistant )
+  --ha-name HA_NAME     Device name in Home Assistant ( default: CloudWatcher, plus the last part
+                        of the topic, e.g. 'CloudWatcher allsky' )
 ```
 
 Sensors that never answer ( e.g. no pressure sensor fitted ) are polled less
@@ -124,6 +134,42 @@ For safety it also:
 
 If cw2mqtt stops without that, the heater stays at its last power until the
 device's own auto-shutdown applies its stored heater power.
+
+## Home Assistant:
+With `--ha-discovery`, cw2mqtt announces its readings to Home Assistant's
+[MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery),
+as one device with a sensor per reading. Only the readings the unit actually
+delivers get a sensor: no humidity sensor without an RH sensor, no wind
+without an anemometer, and the old light sensor ( "Sky brightness (LDR)" ) or
+the new one ( "Sky quality (MPSAS)" ), whichever is fitted. Each ambient
+temperature is named after the sensor that measured it ( RH sensor, IR
+sensor, NTC, pressure sensor ).
+
+| Readings                                              | Device class           | Unit        |
+|-------------------------------------------------------|------------------------|-------------|
+| Temperatures, dew point, corrected sky temperature    | `temperature`          | °C          |
+| Dew point margin ( temperature minus dew point )      | `temperature_delta`    | °C          |
+| Humidity                                              | `humidity`             | %           |
+| Absolute and sea level pressure                       | `atmospheric_pressure` | hPa         |
+| Wind speed and gust                                   | `wind_speed`           | km/h        |
+| Rain sensor voltage, supply voltage                   | `voltage`              | mV, V       |
+| Sky quality, sky brightness, rain heater power        | none                   | mag/arcsec², kΩ, % |
+| Rain heater mode ( with `--heater` )                  | `enum`                 |             |
+
+All numeric sensors have state class `measurement`, so Home Assistant keeps
+long term statistics for them. Supply voltage, pressure sensor temperature
+and heater mode are diagnostic sensors. Home Assistant converts the units to
+yours ( e.g. °F, mph, inHg ). `temperature_delta` needs Home Assistant 2025.11
+or later.
+
+The configs are retained, under `<--ha-prefix>/sensor/<node>/`, where the
+node is the topic with `/` replaced by `_`: for `-t cloudwatcher/allsky`,
+`homeassistant/sensor/cloudwatcher_allsky/`. The device is named
+`--ha-name`, by default "CloudWatcher" plus the last part of the topic. A
+sensor becomes unavailable when it has not reported for 5 update intervals
+( at least 2 minutes ), and all of them when cw2mqtt stops: it publishes
+`online` / `offline` to `<topic>/availability`, also without
+`--ha-discovery`.
 
 ## Installation:
 ```
