@@ -295,11 +295,15 @@ class DecodingTest(Sleepless):
             self.assertEqual(cw.get_version()['version']['value'], 5.89)
 
     def test_rain_ntc_open_or_shorted(self):
-        """A Hydreon adapter leaves the rain NTC open: raw 1023, no reading"""
+        """A Hydreon adapter leaves the rain NTC open: raw 1022 .. 1023, no reading"""
         cw = make_cw()
-        self.assertIsNone(cw.process_5(blk("!5       1023")))
-        self.assertIsNone(cw.process_5(blk("!5          0")))
-        self.assertIn('rain_temp', cw.process_5(blk("!5        600")))
+        for raw in ("1023", "1022", "1005", "1000", "3", "0"):
+            with self.subTest(raw=raw):
+                self.assertIsNone(cw.process_5(blk("!5" + raw.rjust(11))))
+        for raw, temp in (("600", 16.3), ("999", -47.7), ("990", -42.7), ("60", 119.1)):
+            with self.subTest(raw=raw):
+                self.assertEqual(cw.process_5(blk("!5" + raw.rjust(11)))['rain_temp']['value'],
+                                 temp)
         cw.serial = FakeSerial({b"C!": [blk("!6        950"), blk("!5       1023")]})
         values = cw.get_values()
         self.assertNotIn('rain_temp', values)

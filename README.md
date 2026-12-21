@@ -263,8 +263,9 @@ systemctl status cloudwatcher@ttyUSB0
   wet / rain / unknown ( see Rain sensor above ). `rain_mvolt` is unchanged.
 - `--rain-dry` now also sets the dry limit of the rain condition, with the
   new `--rain-wet` and `--rain-unknown`; the heater uses the same limits.
-- An unconnected rain sensor NTC ( raw value 1023 ) is no longer published
-  as a rain sensor temperature of -86.7 °C.
+- A rain sensor NTC reading of raw 1000 or more ( about -48 °C and colder; an
+  unconnected NTC reads 1022 .. 1023, shown as -86.7 °C ) or above 150 °C
+  ( shorted ) is no longer published.
 - With a Hydreon optical rain sensor, add `--rain-sensor hydreon` ( and
   calibrate it, see above ).
 - The pressure sensor temperature ( `atm_temp` ) below 0 °C was published

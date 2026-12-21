@@ -319,19 +319,20 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
 
     def process_5(self, packet: bytes):
         """
-        NTC Temperature of Rain Sensor. A full scale reading ( 1023 ) is an open
-        NTC, 0 a shorted one: no reading, e.g. with a Hydreon optical rain sensor,
-        whose adapter leaves the capacitive sensor's NTC unconnected.
+        NTC Temperature of Rain Sensor. An open NTC reads near full scale ( 1022 ..
+        1023; dropped from 1000 up ), a shorted one near 0: no reading, e.g. with a
+        Hydreon optical rain sensor, whose adapter leaves the capacitive sensor's
+        NTC unconnected.
         """
         raw = int(str(packet[2:], "ascii").strip())
-        if raw >= 1023 or raw <= 0:
+        if raw <= 0 or raw >= RAIN_NTC_OPEN_RAW:
+            return None
+        temp = self.process_ntc( raw, self.constants.rain_pull_up_resistance,
+                                 self.constants.rain_res_at_25, self.constants.rain_beta )
+        if temp > RAIN_NTC_MAX:
             return None
         return { 'rain_temp': { 'raw': raw, 'name': 'Rain Sensor NTC Temperature', 'value':
-            self.process_ntc(
-                raw,
-                self.constants.rain_pull_up_resistance,
-                self.constants.rain_res_at_25,
-                self.constants.rain_beta ), 'unit': 'degC'} }
+            temp, 'unit': 'degC'} }
 
     def process_6(self, packet: bytes):
         """Zener Voltage reference"""
@@ -727,6 +728,10 @@ HEATER_MAX_PERIOD = 60
 # Rain limit ( default 40 ), and above 8000 since version 9.2.0.
 RAIN_UNKNOWN_BELOW = 40
 RAIN_UNKNOWN_ABOVE = 8000
+# Rain sensor NTC: a raw reading from this up is an open NTC ( about -48 degC and
+# colder; an unconnected one reads 1022 .. 1023 ), above this ( degC ) a shorted one
+RAIN_NTC_OPEN_RAW = 1000
+RAIN_NTC_MAX = 150
 
 # Rain conditions, as in Lunatico's software
 RAIN_DRY = "dry"
