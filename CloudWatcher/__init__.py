@@ -465,11 +465,11 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
 
     def process_R(self, packet: bytes):
         """
-        Rain sensor value, published as a voltage in mV. Dry is high, rain is low.
-        ( Rs232_Comms_v130 calls it the frequency read, 0 .. ~6000 )
+        Rain sensor frequency, in Hz: the frequency read, 0 .. ~6000 ( Rs232_Comms_v130;
+        Lunatico's manual counts it in cycles ). Dry is high, rain is low.
         """
         raw = int(str(packet[2:],"ascii").strip())
-        return { 'rain_mvolt': { 'value': raw, 'name': 'Rain Sensor Voltage', 'unit': 'mV' } }
+        return { 'rain_freq': { 'value': raw, 'name': 'Rain Sensor Frequency', 'unit': 'Hz' } }
 
     def process_t(self, packet: bytes):
         """Temperature of Relative Humidity sensor"""
@@ -571,7 +571,7 @@ class CloudWatcher: # pylint: disable=too-many-public-methods,too-many-instance-
         """Request the PWM duty cycle"""
         return self._command(b"Q!")
 
-    def get_rain_mvolt(self):
+    def get_rain_freq(self):
         """Request the Rain Sensor value ( E! )"""
         return self._command(b"E!")
 
@@ -713,7 +713,7 @@ class RainHeaterConfig: # pylint: disable=too-many-instance-attributes
     impulse_temp: float = 10        # heat impulse: ambient + impulse_temp ( degC ) ...
     impulse_duration: float = 60    # ... held for this many seconds ...
     impulse_cycle: float = 600      # ... after this many seconds of wet / rain
-    dry_threshold: float = RAIN_DRY_LIMIT  # rain sensor mV at or above this is dry
+    dry_threshold: float = RAIN_DRY_LIMIT  # rain frequency at or above this is dry
     unknown_below: float = 40       # ... below this ( or above 8000 ) unknown, not wet
 
     @property
@@ -832,22 +832,22 @@ class RainHeater: # pylint: disable=too-many-instance-attributes
         elif difference < 0:
             self.power = self.clamp(self.power + change)
 
-    def _track_wet(self, rain_mvolt: Optional[float], now: float):
-        if rain_mvolt is None:
+    def _track_wet(self, rain_freq: Optional[float], now: float):
+        if rain_freq is None:
             return
         # A dry sensor may read exactly the threshold ( e.g. 3072 ): that is dry
-        if (self.config.unknown_below <= rain_mvolt < self.config.dry_threshold
-                and rain_mvolt <= RAIN_UNKNOWN_ABOVE):
+        if (self.config.unknown_below <= rain_freq < self.config.dry_threshold
+                and rain_freq <= RAIN_UNKNOWN_ABOVE):
             if self.wet_since is None:
                 self.wet_since = now
         else:
             self.wet_since = None
 
     def update(self, ambient: Optional[float], rain_temp: Optional[float],
-               rain_mvolt: Optional[float], now: float) -> float:
+               rain_freq: Optional[float], now: float) -> float:
         """
         One control step. ambient and rain_temp in degC ( None if unknown ),
-        rain_mvolt as read, now in seconds ( time.monotonic() ).
+        rain_freq as read, now in seconds ( time.monotonic() ).
         Returns the heater power in %.
         """
         cfg = self.config
@@ -863,7 +863,7 @@ class RainHeater: # pylint: disable=too-many-instance-attributes
         if self.mode == HEATER_NO_DATA:
             self.mode = HEATER_NORMAL
 
-        self._track_wet(rain_mvolt, now)
+        self._track_wet(rain_freq, now)
 
         if (self.mode == HEATER_NORMAL and cfg.impulse_enabled and self.wet_since is not None
                 and now - self.wet_since >= cfg.impulse_cycle):

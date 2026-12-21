@@ -18,6 +18,7 @@ HA_UNITS = {
     'atmospheric_pressure': {"cbar", "bar", "hPa", "mmHg", "inHg", "inH₂O", "kPa", "mbar",
                              "Pa", "psi"},
     'voltage': {"μV", "mV", "V", "kV", "MV"},
+    'frequency': {"Hz", "kHz", "MHz", "GHz"},
     'wind_speed': {"Beaufort", "ft/s", "in/d", "in/h", "in/s", "km/h", "kn", "m/s", "mph",
                    "mm/d", "mm/h", "mm/s"},
 }
@@ -101,7 +102,7 @@ class ConfigTest(unittest.TestCase):
     def test_every_published_reading_is_described(self):
         """Readings the bridge publishes all have entities ( except 'status' )"""
         bridge_keys = {'skyir', 'ambir', 'ntc_temp', 'light', 'rain_temp', 'zvolt', 'mpsas',
-                       'hum', 'hum_temp', 'abspress', 'relpress', 'atm_temp', 'rain_mvolt',
+                       'hum', 'hum_temp', 'abspress', 'relpress', 'atm_temp', 'rain_freq',
                        'wind', 'gust', 'clouds', 'dewpt', 'dew_delta', 'heater',
                        'rain_state'}
         self.assertEqual(set(hass.ENTITIES), bridge_keys)
@@ -117,7 +118,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((rain['device_class'], rain['unique_id']),
                          ('moisture', 'cloudwatcher_allsky_rain_state_detected'))
         # the rain sensor reading keeps its own entity
-        self.assertIn("homeassistant/sensor/cloudwatcher_allsky/rain_mvolt/config", configs)
+        self.assertIn("homeassistant/sensor/cloudwatcher_allsky/rain_freq/config", configs)
 
     def test_rain_template(self):
         """ON for wet and rain, OFF for dry, None ( HA: unknown ) otherwise"""
@@ -136,11 +137,11 @@ class ConfigTest(unittest.TestCase):
     def test_hydreon_rain_signal(self):
         rec = Recorder()
         disc = hass.Discovery(rec.publish_topic, "cw")
-        disc.update(['rain_mvolt'], {}, {'rain_mvolt': 'hydreon'})
+        disc.update(['rain_freq'], {}, {'rain_freq': 'hydreon'})
         cfg = rec.topics[0][1]
         self.assertEqual((cfg['name'], cfg['entity_category']),
                          ("Rain sensor signal (Hydreon)", "diagnostic"))
-        self.assertEqual(cfg['state_topic'], "cw/rain_mvolt")
+        self.assertEqual(cfg['state_topic'], "cw/rain_freq")
 
     def test_device(self):
         cfg = all_configs(version=5.89, serial="1234")[
@@ -228,7 +229,7 @@ class BridgeDiscoveryTest(unittest.TestCase):
         self.assertEqual(names, {
             "Sky IR temperature", "Sky temperature (corrected)",
             "Ambient temperature (IR sensor)", "Sky brightness (LDR)",
-            "Rain sensor voltage", "Rain sensor temperature", "Supply voltage",
+            "Rain sensor frequency", "Rain sensor temperature", "Supply voltage",
             "Rain condition", "Rain"})
 
     def test_full_unit(self):
@@ -252,7 +253,7 @@ class BridgeDiscoveryTest(unittest.TestCase):
         responses[b"C!"] = [blk("!6        950"), blk("!4        200"), blk("!5       1023")]
         _, names = self.run_bridge(responses, rain_sensor=cf.RAIN_HYDREON, rain_limits=None)
         self.assertIn("Rain sensor signal (Hydreon)", names)
-        for name in ("Rain sensor voltage", "Rain sensor temperature", "Rain condition", "Rain"):
+        for name in ("Rain sensor frequency", "Rain sensor temperature", "Rain condition", "Rain"):
             self.assertNotIn(name, names)
 
     def test_heater(self):

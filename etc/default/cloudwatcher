@@ -3,7 +3,7 @@
 #                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
 #                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
 #                   [--heater-impulse TEMP DURATION CYCLE] [--rain-sensor {capacitive,hydreon}]
-#                   [--rain-dry MVOLT] [--rain-wet MVOLT] [--rain-unknown MVOLT] [--ha-discovery]
+#                   [--rain-dry FREQ] [--rain-wet FREQ] [--rain-unknown FREQ] [--ha-discovery]
 #                   [--ha-prefix HA_PREFIX] [--ha-name HA_NAME]
 #
 # options:
@@ -43,18 +43,18 @@
 #
 # rain sensor:
 #   The rain condition ( dry / wet / rain / unknown ) is published as rain_state, from the rain
-#   sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor, except
+#   sensor frequency ( rain_freq ). Defaults are Lunatico's for the capacitive sensor, except
 #   --rain-dry ( Lunatico: 3200 ); a Hydreon sensor needs --rain-dry and --rain-wet from a
 #   calibration ( see README ).
 #
 #   --rain-sensor {capacitive,hydreon}
 #                         Rain sensor type: the standard capacitive one, or a Hydreon optical sensor
 #                         ( no heater, no rain sensor temperature ) ( default: capacitive )
-#   --rain-dry MVOLT      At or above this the sensor is dry; also the heater's dry limit ( default:
+#   --rain-dry FREQ       At or above this the sensor is dry; also the heater's dry limit ( default:
 #                         3072 )
-#   --rain-wet MVOLT      At or above this, and below --rain-dry, wet; below it, rain ( default:
+#   --rain-wet FREQ       At or above this, and below --rain-dry, wet; below it, rain ( default:
 #                         2800 )
-#   --rain-unknown MVOLT  Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
+#   --rain-unknown FREQ   Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
 #
 # Home Assistant:
 #   MQTT discovery of the sensors the unit has. Off unless --ha-discovery is given.

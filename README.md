@@ -20,7 +20,7 @@ usage: cw2mqtt.py [-h] [-b BROKER] [-e ELEVATION] [-i INTERVAL] [-p PORT] [-r] [
                   [-a {black,gray}] [-s SQM_REFERENCE] [-k K1 K2 K3 K4 K5 K6 K7] [--heater]
                   [--heater-low TEMP DELTA] [--heater-high TEMP DELTA] [--heater-min PERCENT]
                   [--heater-impulse TEMP DURATION CYCLE] [--rain-sensor {capacitive,hydreon}]
-                  [--rain-dry MVOLT] [--rain-wet MVOLT] [--rain-unknown MVOLT] [--ha-discovery]
+                  [--rain-dry FREQ] [--rain-wet FREQ] [--rain-unknown FREQ] [--ha-discovery]
                   [--ha-prefix HA_PREFIX] [--ha-name HA_NAME]
 
 options:
@@ -60,18 +60,18 @@ rain sensor heater:
 
 rain sensor:
   The rain condition ( dry / wet / rain / unknown ) is published as rain_state, from the rain
-  sensor voltage ( rain_mvolt ). Defaults are Lunatico's for the capacitive sensor, except
+  sensor frequency ( rain_freq ). Defaults are Lunatico's for the capacitive sensor, except
   --rain-dry ( Lunatico: 3200 ); a Hydreon sensor needs --rain-dry and --rain-wet from a
   calibration ( see README ).
 
   --rain-sensor {capacitive,hydreon}
                         Rain sensor type: the standard capacitive one, or a Hydreon optical sensor
                         ( no heater, no rain sensor temperature ) ( default: capacitive )
-  --rain-dry MVOLT      At or above this the sensor is dry; also the heater's dry limit ( default:
+  --rain-dry FREQ       At or above this the sensor is dry; also the heater's dry limit ( default:
                         3072 )
-  --rain-wet MVOLT      At or above this, and below --rain-dry, wet; below it, rain ( default:
+  --rain-wet FREQ       At or above this, and below --rain-dry, wet; below it, rain ( default:
                         2800 )
-  --rain-unknown MVOLT  Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
+  --rain-unknown FREQ   Below this ( or above 8000 ) unknown, a sensor error ( default: 40 )
 
 Home Assistant:
   MQTT discovery of the sensors the unit has. Off unless --ha-discovery is given.
@@ -109,12 +109,12 @@ adjust K2: a smaller K2 shifts the correction upwards ( negative values are
 allowed ).
 
 ## Rain sensor:
-The rain sensor value is published as is to `<topic>/rain_mvolt`: high when
-dry, lower when wet. The rain condition is published next to it, to
+The rain sensor frequency is published as is to `<topic>/rain_freq`, in Hz
+( Lunatico's manual counts it in cycles ): high when dry, lower when wet. The rain condition is published next to it, to
 `<topic>/rain_state` ( key `rain_state` in `status` ), as in Lunatico's
 software:
 ```
-{"name": "Rain Condition", "value": "dry", "mvolt": 3200, "epoch": 1797819365}
+{"name": "Rain Condition", "value": "dry", "freq": 3200, "epoch": 1797819365}
 ```
 
 | Condition | Rain sensor value ( default limits )          | Option           |
@@ -128,7 +128,7 @@ The defaults are Lunatico's for the standard capacitive sensor, except the
 dry limit: Lunatico uses 3200, but the sensor reads in steps of 128 ( 3200,
 3072, 2944, ... ) and some stay at 3072 for hours when dry, which 3200 would
 call `wet`. For Lunatico's limit, use `--rain-dry 3200`. The
-condition comes from the median of the cycle's readings ( `mvolt` is that
+condition comes from the median of the cycle's readings ( `freq` is that
 reading ), not their average: a change shows within a cycle, without a
 passing `wet` in between, and a single odd reading does not flip it ( a dry
 capacitive sensor may jitter, e.g. between 3199 and 3200 ).
@@ -139,7 +139,7 @@ same input, as two levels: one for dry, a lower one for rain. Both depend on
 the unit and its cable, so there are no default limits: use
 `--rain-sensor hydreon`, then calibrate as Lunatico describes
 ( [How the Hydreon works with the CloudWatcher](https://lunaticoastro.com/how-the-hydreon-works-with-the-cloudwatcher/) ):
-1. note `rain_mvolt` while the sensor is dry,
+1. note `rain_freq` while the sensor is dry,
 2. sprinkle a few drops of water on it, or touch it, until the value drops, and note it,
 3. set `--rain-dry` and `--rain-wet` between the two, `--rain-unknown` well
    below the rain value. For dry 2000 and rain 500, Lunatico suggests
@@ -172,7 +172,7 @@ temperature, and the heater power is stepped towards it, never below
 | between low and high TEMP        | ambient + DELTA, DELTA interpolated from low to high |
 | above `--heater-high` TEMP       | ambient + high DELTA       |
 
-When the sensor stays wet ( rain sensor voltage below `--rain-dry` ) for
+When the sensor stays wet ( rain sensor frequency below `--rain-dry` ) for
 CYCLE seconds, a heat impulse dries it: 100 % until it reaches ambient +
 TEMP, then held there for DURATION seconds ( `--heater-impulse TEMP DURATION
 CYCLE` ). The defaults are the example of Lunatico's document:
@@ -213,7 +213,8 @@ sensor, NTC, pressure sensor ).
 | Humidity                                              | `humidity`             | %           |
 | Absolute and sea level pressure                       | `atmospheric_pressure` | hPa         |
 | Wind speed and gust                                   | `wind_speed`           | km/h        |
-| Rain sensor voltage, supply voltage                   | `voltage`              | mV, V       |
+| Rain sensor frequency                                 | `frequency`            | Hz          |
+| Supply voltage                                        | `voltage`              | V           |
 | Sky quality, sky brightness, rain heater power        | none                   | mag/arcsec², kΩ, % |
 | Rain heater mode ( with `--heater` )                  | `enum`                 |             |
 | Rain condition: dry / wet / rain / unknown            | `enum`                 |             |
@@ -267,9 +268,17 @@ The default `--rain-dry` is now 3072 ( was Lunatico's 3200 ), for the rain
 condition and the heater: a sensor reading 3072 is now `dry`, not `wet`. To
 keep 3200, add `--rain-dry 3200` to `OPTS` in `/etc/default/cloudwatcher`.
 
+The rain sensor value moves back from `<topic>/rain_mvolt` to
+`<topic>/rain_freq` ( key `rain_freq` in `status` ), named `Rain Sensor
+Frequency` in `Hz`; the value is the same. In `rain_state`, `mvolt` is now
+`freq`. Update anything subscribed to `rain_mvolt`. With `--ha-discovery`,
+"Rain sensor voltage" is replaced by "Rain sensor frequency": remove the old
+entity in Home Assistant, and its retained config with
+`mosquitto_pub -r -n -t homeassistant/sensor/<node>/rain_mvolt/config`.
+
 ## Upgrading from 1.3:
 - A new reading, `<topic>/rain_state` ( and `rain_state` in `status` ): dry /
-  wet / rain / unknown ( see Rain sensor above ). `rain_mvolt` is unchanged.
+  wet / rain / unknown ( see Rain sensor above ).
 - `--rain-dry` now also sets the dry limit of the rain condition, with the
   new `--rain-wet` and `--rain-unknown`; the heater uses the same limits.
 - A rain sensor NTC reading of raw 1000 or more ( about -48 °C and colder; an
@@ -288,10 +297,9 @@ With a broker, cw2mqtt now also publishes `online` / `offline` to
 `<topic>/availability`.
 
 ## Upgrading from 1.1:
-The rain sensor value moves from `<topic>/rain_freq` to `<topic>/rain_mvolt`
-( key `rain_mvolt` in `status` ), named `Rain Sensor Voltage` in `mV`; the
-value is the same. Update anything subscribed to `rain_freq`. No options
-change.
+No options change. The rain sensor value stays at `<topic>/rain_freq`, as
+`Rain Sensor Frequency` in `Hz` ( 1.2 to 1.4 published it as `rain_mvolt`,
+in `mV` ).
 
 ## Upgrading from 1.0:
 Two defaults changed, and they change published values. To keep the 1.0
@@ -302,9 +310,8 @@ values, add these to `OPTS` in `/etc/default/cloudwatcher`:
   now Lunatico's linear `33 0 0 0 0 0 0` ( `clouds` changes ).
 
 Other changes visible on MQTT:
-- The rain sensor value moves from `<topic>/rain_freq` to `<topic>/rain_mvolt`
-  ( key `rain_mvolt` in `status` ), still `Rain Sensor Voltage` in `mV`; the
-  value is the same. Update anything subscribed to `rain_freq`.
+- `rain_freq` is named `Rain Sensor Frequency` in `Hz` ( was `Rain Sensor
+  Voltage` in `mV` ); the topic and value are the same.
 - `<topic>/heater` is new, published only with `--heater`.
 - `gust`, `clouds`, `dewpt` and `dew_delta` are only published when their
   readings are available in that cycle.

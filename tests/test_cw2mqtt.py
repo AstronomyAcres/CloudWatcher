@@ -37,7 +37,7 @@ class Recorder:
 
 
 class RainStateTest(unittest.TestCase):
-    """The rain condition, published as rain_state next to rain_mvolt"""
+    """The rain condition, published as rain_state next to rain_freq"""
 
     def bridge(self, **kwargs):
         rec = Recorder()
@@ -45,19 +45,19 @@ class RainStateTest(unittest.TestCase):
 
     def condition(self, samples, limits=cf.RainLimits()):
         bridge, rec = self.bridge(rain_limits=limits)
-        bridge.update_rain_state({ 'rain_mvolt': { 'value': sum(samples) / len(samples),
+        bridge.update_rain_state({ 'rain_freq': { 'value': sum(samples) / len(samples),
                                                    'list': samples } }, 1)
         state = rec.last('rain_state')
-        return state['value'], state['mvolt']
+        return state['value'], state['freq']
 
     def test_from_median_sample(self):
         """Not the average: 3200 3200 900 900 900 averages 1980, but it rains"""
         bridge, rec = self.bridge()
-        last = { 'rain_mvolt': { 'value': 1980.0, 'list': [3200, 3200, 900, 900, 900] } }
+        last = { 'rain_freq': { 'value': 1980.0, 'list': [3200, 3200, 900, 900, 900] } }
         bridge.update_rain_state(last, 1000)
         self.assertEqual(rec.last('rain_state'), { 'name': 'Rain Condition', 'value': 'rain',
-                                                   'mvolt': 900, 'epoch': 1000 })
-        self.assertEqual(last['rain_mvolt']['value'], 1980.0)      # unchanged
+                                                   'freq': 900, 'epoch': 1000 })
+        self.assertEqual(last['rain_freq']['value'], 1980.0)      # unchanged
         self.assertEqual(rec.keys(), ['rain_state'])
 
     def test_dry_jitter_and_glitches(self):
@@ -76,19 +76,19 @@ class RainStateTest(unittest.TestCase):
 
     def test_single_sample(self):
         bridge, rec = self.bridge()
-        bridge.update_rain_state({ 'rain_mvolt': { 'value': 3200 } }, 1)
+        bridge.update_rain_state({ 'rain_freq': { 'value': 3200 } }, 1)
         self.assertEqual(rec.last('rain_state')['value'], 'dry')
 
     def test_no_rain_reading_or_no_limits(self):
         bridge, rec = self.bridge()
         bridge.update_rain_state({}, 1)
         bridge, rec2 = self.bridge(rain_limits=None)
-        bridge.update_rain_state({ 'rain_mvolt': { 'value': 900 } }, 1)
+        bridge.update_rain_state({ 'rain_freq': { 'value': 900 } }, 1)
         self.assertEqual(rec.calls + rec2.calls, [])
 
     def test_custom_limits(self):
         bridge, rec = self.bridge(rain_limits=cf.RainLimits(1500, 1400, 100))
-        bridge.update_rain_state({ 'rain_mvolt': { 'value': 2000 } }, 1)
+        bridge.update_rain_state({ 'rain_freq': { 'value': 2000 } }, 1)
         self.assertEqual(rec.last('rain_state')['value'], 'dry')
 
 
@@ -154,17 +154,17 @@ class BasicUnitTest(BridgeTestCase):
         self.assertNotIn('clouds', rec.keys())
         self.assertEqual(bridge.cloud_list, [])
 
-    def test_rain_state_next_to_rain_mvolt(self):
+    def test_rain_state_next_to_rain_freq(self):
         bridge, rec = self.make_bridge(BASIC)
         status = self.cycles(bridge)
-        self.assertEqual(rec.last('rain_mvolt')['value'], 3300)      # as before
+        self.assertEqual(rec.last('rain_freq')['value'], 3300)      # as before
         self.assertEqual(rec.last('rain_state')['value'], 'dry')
-        self.assertEqual(status['rain_state']['mvolt'], 3300)
+        self.assertEqual(status['rain_state']['freq'], 3300)
         responses = dict(BASIC)
         responses[b"E!"] = [blk("!R        950")]
         bridge, rec = self.make_bridge(responses)
         self.cycles(bridge)
-        self.assertEqual((rec.last('rain_mvolt')['value'], rec.last('rain_state')['value']),
+        self.assertEqual((rec.last('rain_freq')['value'], rec.last('rain_state')['value']),
                          (950, 'rain'))
 
     def test_open_rain_ntc_not_published(self):

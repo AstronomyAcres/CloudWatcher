@@ -63,7 +63,7 @@ ENTITIES: Dict[str, Tuple[Entity, ...]] = {
     'abspress':   ( Entity("Absolute pressure", "atmospheric_pressure", "hPa", "mdi:gauge", 1), ),
     'relpress':   ( Entity("Sea level pressure", "atmospheric_pressure", "hPa", "mdi:gauge", 1), ),
     # Rain sensor
-    'rain_mvolt': ( Entity("Rain sensor voltage", "voltage", "mV", "mdi:weather-rainy", 0), ),
+    'rain_freq':  ( Entity("Rain sensor frequency", "frequency", "Hz", "mdi:weather-rainy", 0), ),
     'rain_temp':  ( _temp("Rain sensor temperature", "mdi:thermometer-water"), ),
     # Rain condition: Lunatico's four, and on / off for automations ( unknown: unknown )
     'rain_state': ( Entity("Rain condition", "enum", None, "mdi:weather-pouring", None,
@@ -97,9 +97,9 @@ ENTITIES: Dict[str, Tuple[Entity, ...]] = {
 VARIANTS = {
     ('hum', 'low_res'):      { 'precision': 0 },
     ('hum_temp', 'low_res'): { 'precision': 0 },
-    # A Hydreon's two levels are no voltage worth a graph: diagnostic only
-    ('rain_mvolt', 'hydreon'): { 'name': "Rain sensor signal (Hydreon)",
-                                 'category': "diagnostic" },
+    # A Hydreon's two levels are no frequency worth a graph: diagnostic only
+    ('rain_freq', 'hydreon'): { 'name': "Rain sensor signal (Hydreon)",
+                                'category': "diagnostic" },
 }
 
 

@@ -26,7 +26,7 @@ from CloudWatcher import hass
 
 list_limits = { 'cloud': 21, 'wind': 25 }
 
-POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_mvolt', 'pressure', 'atm_temp',
+POLLED = [ 'hum_temp', 'humidity', 'values', 'rain_freq', 'pressure', 'atm_temp',
            'sensor_temp', 'wind_speed', 'sky_irtemp' ]
 
 # A command that gets no reply this many times in a row, while other commands
@@ -244,7 +244,7 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         self.send({ 'status': last })
         if self.discovery:
             # sent before this cycle's readings, which are held back until now
-            sources = dict(self.cw.sources, rain_mvolt=self.rain_sensor)
+            sources = dict(self.cw.sources, rain_freq=self.rain_sensor)
             self.discovery.update(list(last), self.info, sources)
         return last
 
@@ -256,14 +256,14 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         latest sample: a dry capacitive sensor jitters, e.g. between 3199 and 3200,
         and a single glitch would flip the condition.
         """
-        if self.rain_limits is None or 'rain_mvolt' not in last:
+        if self.rain_limits is None or 'rain_freq' not in last:
             return
-        reading = last['rain_mvolt']
+        reading = last['rain_freq']
         # median_low: always one of the samples, also for an even count
         sample = statistics.median_low(reading.get('list', [reading['value']]))
         last['rain_state'] = { 'name': 'Rain Condition',
                                'value': self.rain_limits.condition(sample),
-                               'mvolt': sample, 'epoch': now }
+                               'freq': sample, 'epoch': now }
         self.send({ 'rain_state': last['rain_state'] })
 
     def ambient(self, last: dict) -> Optional[float]:
@@ -285,7 +285,7 @@ class Bridge: # pylint: disable=too-many-instance-attributes
         power = self.heater.update(
             self.ambient(last),
             rain_temp,
-            last['rain_mvolt']['value'] if 'rain_mvolt' in last else None,
+            last['rain_freq']['value'] if 'rain_freq' in last else None,
             self.clock())
         reply = self.cw.set_pwm(round(power * 1023 / 100))
         status = self.heater.status()
@@ -523,7 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      defaults.impulse_cycle))
     rain = parser.add_argument_group(
         "rain sensor", "The rain condition ( dry / wet / rain / unknown ) is published as "
-        "rain_state, from the rain sensor voltage ( rain_mvolt ). Defaults are Lunatico's "
+        "rain_state, from the rain sensor frequency ( rain_freq ). Defaults are Lunatico's "
         "for the capacitive sensor, except --rain-dry ( Lunatico: 3200 ); a Hydreon sensor "
         "needs --rain-dry and --rain-wet from a calibration ( see README ).")
     limits = cf.RainLimits()
@@ -532,13 +532,13 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Rain sensor type: the standard capacitive one, or a Hydreon "
                            "optical sensor ( no heater, no rain sensor temperature ) "
                            "( default: %(default)s )")
-    rain.add_argument("--rain-dry", type=float, metavar="MVOLT",
+    rain.add_argument("--rain-dry", type=float, metavar="FREQ",
                       help="At or above this the sensor is dry; also the heater's dry limit "
                            + shown(limits.dry))
-    rain.add_argument("--rain-wet", type=float, metavar="MVOLT",
+    rain.add_argument("--rain-wet", type=float, metavar="FREQ",
                       help="At or above this, and below --rain-dry, wet; below it, rain "
                            + shown(limits.wet))
-    rain.add_argument("--rain-unknown", type=float, metavar="MVOLT",
+    rain.add_argument("--rain-unknown", type=float, metavar="FREQ",
                       help="Below this ( or above 8000 ) unknown, a sensor error "
                            + shown(limits.unknown_below))
     ha_group = parser.add_argument_group(

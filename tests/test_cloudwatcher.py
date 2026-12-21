@@ -337,10 +337,10 @@ class DecodingTest(Sleepless):
             with self.subTest(block=block):
                 self.assertEqual(cw.process_q(blk(block))['atm_temp']['value'], value)
 
-    def test_rain_voltage(self):
-        res = make_cw().process_R(blk("!R       3300"))['rain_mvolt']
+    def test_rain_frequency(self):
+        res = make_cw().process_R(blk("!R       3300"))['rain_freq']
         self.assertEqual((res['value'], res['name'], res['unit']),
-                         (3300, 'Rain Sensor Voltage', 'mV'))
+                         (3300, 'Rain Sensor Frequency', 'Hz'))
 
     def test_anemometer_models(self):
         block = blk("!w         10")
